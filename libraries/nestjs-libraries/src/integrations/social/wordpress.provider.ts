@@ -4,27 +4,26 @@ import {
   PostResponse,
   SocialProvider,
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
-import {
-  BadBody,
-  SocialAbstract,
-} from '@gitroom/nestjs-libraries/integrations/social.abstract';
+import { SocialAbstract } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
-import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id';
+import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
 import { WordpressDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/wordpress.dto';
 import slugify from 'slugify';
-import { isPlainObject } from 'lodash';
-// import FormData from 'form-data';
 import { Tool } from '@gitroom/nestjs-libraries/integrations/tool.decorator';
-import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
-import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
-import { string } from 'yup';
+import { AuthService } from '@gitroom/helpers/auth/auth.service';
+import { isSafePublicHttpsUrl } from '@gitroom/nestjs-libraries/dtos/webhooks/webhook.url.validator';
+import { ssrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 
-const WORDPRESS_USER_AGENT = 'Postiz/1.0 (+https://postiz.com)';
+type WordpressCredentials = {
+  domain: string;
+  username: string;
+  password: string;
+};
 
-@Rules(
-  'WordPress publishes the content as an article: pictures go inside the content as <img src="..."> where they should appear, the src must be a picture from the media library (upload it with uploadFromUrlTool first), attachments are not published, the cover picture is the main_image setting'
-)
+type WordpressPostType = { id: string; name: string };
+const WORDPRESS_POST_TYPE_RE = /^[a-zA-Z0-9_-]{1,100}$/;
+
 export class WordpressProvider
   extends SocialAbstract
   implements SocialProvider
@@ -34,26 +33,23 @@ export class WordpressProvider
   isBetweenSteps = false;
   editor = 'html' as const;
   scopes = [] as string[];
-  override maxConcurrentJob = 8; // WordPress sites are the customer's own servers
+  override maxConcurrentJob = 5;
   dto = WordpressDto;
+
   maxLength() {
     return 100000;
   }
 
-  inlineImages() {
-    return true;
-  }
-
   async generateAuthUrl() {
-    const state = makeSecureId(6);
+    const state = makeId(6);
     return {
       url: state,
-      codeVerifier: makeSecureId(10),
+      codeVerifier: makeId(10),
       state,
     };
   }
 
-  async refreshToken(refreshToken: string): Promise<AuthTokenDetails> {
+  async refreshToken(_refreshToken: string): Promise<AuthTokenDetails> {
     return {
       refreshToken: '',
       expiresIn: 0,
@@ -64,6 +60,7 @@ export class WordpressProvider
       username: '',
     };
   }
+
   override handleErrors(
     body: string
   ):
@@ -72,7 +69,8 @@ export class WordpressProvider
     if (body.indexOf('rest_cannot_create') > -1) {
       return {
         type: 'bad-body',
-        value: 'The connect user has insufficient permissions to create posts',
+        value:
+          'The connected user has insufficient permissions to create posts',
       };
     }
     return undefined;
@@ -83,7 +81,7 @@ export class WordpressProvider
       {
         key: 'domain',
         label: 'Domain URL',
-        validation: `/^https?:\\/\\/(?:www\\.)?[\\w\\-]+(\\.[\\w\\-]+)+([\\/?#][^\\s]*)?$/`,
+        validation: `/^https:\\/\\/(?:www\\.)?[\\w\\-]+(\\.[\\w\\-]+)+([\\/][^\\s?#]*)?$/`,
         type: 'text' as const,
       },
       {
@@ -94,10 +92,9 @@ export class WordpressProvider
       },
       {
         key: 'password',
-        label: 'Password',
+        label: 'Application Password',
         validation: `/.+/`,
         type: 'password' as const,
-        hint: 'Application password, create in User->Profile',
       },
     ];
   }
@@ -107,133 +104,57 @@ export class WordpressProvider
     codeVerifier: string;
     refresh?: string;
   }) {
-    const body = JSON.parse(Buffer.from(params.code, 'base64').toString()) as {
-      domain: string;
-      username: string;
-      password: string;
-    };
-
-    // Normalize the domain - users often paste it with surrounding whitespace
-    // or a trailing slash, which would otherwise build `https://site.com//wp-json/...`.
-    const domain = body.domain.trim().replace(/\/+$/, '');
-
-    const auth = Buffer.from(`${body.username}:${body.password}`).toString(
-      'base64'
-    );
-
-    // Direct fetch (not `this.fetch`) so we can branch on the HTTP status and
-    // return a specific message instead of throwing a generic error.
-    let response: Response;
     try {
-      response = await fetch(`${domain}/wp-json/wp/v2/users/me`, {
+      const submitted = this.decodeConnectionCode(params.code);
+      const body: WordpressCredentials = {
+        domain: await this.normalizeAndValidateDomain(submitted.domain),
+        username: submitted.username.trim(),
+        password: submitted.password.trim(),
+      };
+      if (!body.username || !body.password) {
+        return 'Invalid credentials';
+      }
+
+      const auth = Buffer.from(`${body.username}:${body.password}`).toString(
+        'base64'
+      );
+      const response = await fetch(`${body.domain}/wp-json/wp/v2/users/me`, {
+        redirect: 'error',
+        // @ts-ignore — undici option, not in lib.dom fetch types
+        dispatcher: ssrfSafeDispatcher,
         headers: {
           Authorization: `Basic ${auth}`,
-          'User-Agent': WORDPRESS_USER_AGENT,
         },
-        // @ts-ignore - undici-only option; blocks SSRF to internal IPs
-        dispatcher: getSsrfSafeDispatcher(),
       });
-    } catch (err) {
-      // DNS failure, connection refused, TLS error, site unreachable, etc.
-      console.log(err);
-      return 'Could not reach your WordPress site. Check the Domain URL and that the site is publicly accessible.';
-    }
-
-    // A security plugin (e.g. Wordfence), a WAF, or the server config commonly
-    // strips the Authorization header or locks down the REST API. We don't try
-    // to work around that - surface a distinct, actionable message instead.
-    if (!response.ok) {
-      // Log what WordPress actually returned (REST errors carry a `code` and
-      // `message`) so failures can be diagnosed without guessing.
-      const errorBody = await response.text().catch(() => '');
-      let wpCode = '';
-      let wpMessage = '';
-      try {
-        const parsed = JSON.parse(errorBody);
-        wpCode = parsed?.code || '';
-        wpMessage = parsed?.message || '';
-      } catch (err) {
-        // Non-JSON error body (e.g. an HTML page from a security plugin).
+      if (!response.ok) {
+        return 'Invalid credentials';
       }
-      console.log(
-        `WordPress auth failed for ${domain} (HTTP ${response.status})`,
-        JSON.stringify({
-          code: wpCode,
-          message: wpMessage,
-          ...(wpCode ? {} : { body: errorBody.slice(0, 500) }),
-        })
+
+      const { id, name, avatar_urls, code } = await response.json();
+      if (!id || code) {
+        return 'Invalid credentials';
+      }
+
+      const biggestImage = Object.entries(avatar_urls || {}).reduce(
+        (all, current) => Math.max(all, Number(current[0]) || 0),
+        0
+      );
+      const normalizedCode = Buffer.from(JSON.stringify(body)).toString(
+        'base64'
       );
 
-      if (response.status === 401 || response.status === 403) {
-        return 'WordPress rejected the login. A security plugin or server setting may be blocking the REST API or stripping the Authorization header, or the username / Application Password is incorrect.';
-      }
-
-      return `WordPress returned an unexpected error (HTTP ${response.status}). Make sure the REST API is enabled and Application Passwords are available.`;
-    }
-
-    // Even on a 200, a security plugin / maintenance page can return HTML
-    // instead of JSON, which would otherwise throw on `.json()`.
-    let data: any;
-    try {
-      data = await response.json();
-    } catch (err) {
-      console.log(err);
-      return 'WordPress did not return a valid response. The REST API may be disabled or blocked by a security plugin.';
-    }
-
-    const { id, name, avatar_urls, code } = data || {};
-
-    if (code) {
+      return {
+        refreshToken: '',
+        expiresIn: dayjs().add(100, 'years').unix() - dayjs().unix(),
+        accessToken: AuthService.encryptSecret(normalizedCode),
+        id: `${body.domain}_${id}`,
+        name,
+        picture: avatar_urls?.[String(biggestImage)] || '',
+        username: body.username,
+      };
+    } catch {
       return 'Invalid credentials';
     }
-
-    const biggestImage = Object.entries(avatar_urls || {}).reduce(
-      (all, current) => {
-        if (all > Number(current[0])) {
-          return all;
-        }
-        return Number(current[0]);
-      },
-      0
-    );
-
-    return {
-      refreshToken: '',
-      expiresIn: dayjs().add(100, 'years').unix() - dayjs().unix(),
-      accessToken: params.code,
-      id: body.domain + '_' + id,
-      name,
-      picture: avatar_urls?.[String(biggestImage)] || '',
-      username: body.username,
-    };
-  }
-
-  // Custom provider functions below are invoked from the backend HTTP endpoint
-  // (`/integrations/function`) - which is NOT a Temporal activity - so they must
-  // use a plain `fetch` (with the SSRF guard) rather than `this.fetch`, which
-  // calls `Context.current()` and throws outside an activity. This mirrors how
-  // `authenticate` issues its request.
-  private async wpGet(token: string, path: string) {
-    const body = JSON.parse(Buffer.from(token, 'base64').toString()) as {
-      domain: string;
-      username: string;
-      password: string;
-    };
-
-    const auth = Buffer.from(`${body.username}:${body.password}`).toString(
-      'base64'
-    );
-
-    const response = await fetch(`${body.domain}${path}`, {
-      headers: {
-        Authorization: `Basic ${auth}`,
-        'User-Agent': WORDPRESS_USER_AGENT,
-      },
-      // @ts-ignore - undici-only option; blocks SSRF to internal IPs
-      dispatcher: getSsrfSafeDispatcher(),
-    });
-
-    return response.json();
   }
 
   @Tool({
@@ -241,111 +162,65 @@ export class WordpressProvider
     dataSchema: [],
   })
   async postTypes(token: string) {
-    const postTypes = await this.wpGet(token, '/wp-json/wp/v2/types');
-
-    return Object.entries<any>(
-      isPlainObject(postTypes) ? postTypes : {}
-    ).reduce((all, [key, value]) => {
-      if (
-        !isPlainObject(value) ||
-        key.indexOf('wp_') > -1 ||
-        key.indexOf('nav_') > -1 ||
-        key === 'attachment'
-      ) {
-        return all;
-      }
-
-      all.push({
-        id: value.rest_base,
-        name: value.name,
-      });
-
-      return all;
-    }, []);
-  }
-
-  @Tool({
-    description: 'Get list of categories',
-    dataSchema: [],
-  })
-  async categoriesList(token: string) {
-    const categories = await this.wpGet(
-      token,
-      '/wp-json/wp/v2/categories?per_page=100'
-    );
-
-    return (Array.isArray(categories) ? categories : []).map(
-      (category: any) => ({
-        id: category.id,
-        name: category.name,
+    const body = this.decodeStoredCredentials(token);
+    const auth = this.basicAuth(body);
+    const postTypes = await (
+      await this.wordpressFetch(`${body.domain}/wp-json/wp/v2/types`, {
+        headers: { Authorization: `Basic ${auth}` },
       })
+    ).json();
+
+    return Object.entries<any>(postTypes).reduce<WordpressPostType[]>(
+      (all, [key, value]) => {
+        if (
+          key.indexOf('wp_') > -1 ||
+          key.indexOf('nav_') > -1 ||
+          key === 'attachment'
+        ) {
+          return all;
+        }
+
+        const id = String(value?.rest_base || '').trim();
+        const name = String(value?.name || '').trim();
+        if (!WORDPRESS_POST_TYPE_RE.test(id) || !name || name.length > 100) {
+          return all;
+        }
+
+        all.push({ id, name });
+        return all;
+      },
+      []
     );
-  }
-
-  @Tool({
-    description: 'Get list of tags',
-    dataSchema: [],
-  })
-  async tagsList(token: string) {
-    const tags = await this.wpGet(token, '/wp-json/wp/v2/tags?per_page=100');
-
-    return (Array.isArray(tags) ? tags : []).map((tag: any) => ({
-      id: tag.id,
-      name: tag.name,
-    }));
   }
 
   async post(
-    id: string,
+    _id: string,
     accessToken: string,
     postDetails: PostDetails<WordpressDto>[],
-    integration: Integration
+    _integration: Integration
   ): Promise<PostResponse[]> {
-    const body = JSON.parse(Buffer.from(accessToken, 'base64').toString()) as {
-      domain: string;
-      username: string;
-      password: string;
-    };
-
-    const auth = Buffer.from(`${body.username}:${body.password}`).toString(
-      'base64'
-    );
-
-    const type = postDetails?.[0]?.settings?.type;
-    const siteTypes = await this.postTypes(accessToken);
-    if (
-      !type ||
-      !siteTypes.some((siteType: { id: string }) => siteType.id === type)
-    ) {
-      throw new BadBody(
-        this.identifier,
-        JSON.stringify({ type }),
-        '{}',
-        'The selected post type is not available on the connected WordPress site'
-      );
+    const body = this.decodeStoredCredentials(accessToken);
+    const auth = this.basicAuth(body);
+    const requestedType = String(postDetails?.[0]?.settings?.type || '').trim();
+    const availablePostTypes = await this.postTypes(accessToken);
+    if (!availablePostTypes.some(({ id }) => id === requestedType)) {
+      throw new Error('Selected WordPress post type is not available');
     }
 
     let mediaId = '';
-    if (postDetails?.[0]?.settings?.main_image?.path) {
-      console.log(
-        'Uploading image to WordPress',
-        postDetails[0].settings.main_image.path
+    const mainImagePath = postDetails?.[0]?.settings?.main_image?.path;
+    if (mainImagePath) {
+      const blob = await this.wordpressFetch(mainImagePath).then((response) =>
+        response.blob()
       );
-
-      const blob = await this.fetch(
-        postDetails[0].settings.main_image.path
-      ).then((r) => r.blob());
-
+      const filename = this.safeFilename(mainImagePath);
       const mediaResponse = await (
-        await this.fetch(`${body.domain}/wp-json/wp/v2/media`, {
+        await this.wordpressFetch(`${body.domain}/wp-json/wp/v2/media`, {
           method: 'POST',
           headers: {
             Authorization: `Basic ${auth}`,
-            'Content-Disposition': `attachment; filename="${postDetails[0].settings.main_image.path
-              .split('/')
-              .pop()}"`,
+            'Content-Disposition': `attachment; filename="${filename}"`,
             'Content-Type': blob.type,
-            'User-Agent': WORDPRESS_USER_AGENT,
           },
           body: blob,
         })
@@ -354,35 +229,28 @@ export class WordpressProvider
       mediaId = mediaResponse.id;
     }
 
-    const categories = (postDetails?.[0]?.settings?.categories || [])
-      .map((category) => Number(category))
-      .filter((category) => !isNaN(category));
-    const tags = (postDetails?.[0]?.settings?.tags || [])
-      .map((tag) => Number(tag))
-      .filter((tag) => !isNaN(tag));
-
     const submit = await (
-      await this.fetch(`${body.domain}/wp-json/wp/v2/${type}`, {
-        headers: {
-          Authorization: `Basic ${auth}`,
-          'Content-Type': 'application/json',
-          'User-Agent': WORDPRESS_USER_AGENT,
-        },
-        method: 'POST',
-        body: JSON.stringify({
-          title: postDetails?.[0]?.settings?.title,
-          content: postDetails?.[0]?.message,
-          slug: slugify(postDetails?.[0]?.settings?.title, {
-            lower: true,
-            strict: true,
-            trim: true,
+      await this.wordpressFetch(
+        `${body.domain}/wp-json/wp/v2/${requestedType}`,
+        {
+          headers: {
+            Authorization: `Basic ${auth}`,
+            'Content-Type': 'application/json',
+          },
+          method: 'POST',
+          body: JSON.stringify({
+            title: postDetails?.[0]?.settings?.title,
+            content: postDetails?.[0]?.message,
+            slug: slugify(postDetails?.[0]?.settings?.title, {
+              lower: true,
+              strict: true,
+              trim: true,
+            }),
+            status: 'publish',
+            ...(mediaId ? { featured_media: mediaId } : {}),
           }),
-          status: postDetails?.[0]?.settings?.status || 'publish',
-          ...(categories.length ? { categories } : {}),
-          ...(tags.length ? { tags } : {}),
-          ...(mediaId ? { featured_media: mediaId } : {}),
-        }),
-      })
+        }
+      )
     ).json();
 
     return [
@@ -393,5 +261,65 @@ export class WordpressProvider
         releaseURL: submit.link,
       },
     ];
+  }
+
+  private decodeConnectionCode(code: string): WordpressCredentials {
+    return JSON.parse(
+      Buffer.from(code, 'base64').toString()
+    ) as WordpressCredentials;
+  }
+
+  private decodeStoredCredentials(token: string): WordpressCredentials {
+    // Backwards compatibility for WordPress integrations created before the
+    // encrypted token format: their token is raw Base64 JSON.
+    const encoded = token.startsWith('secret:v1:')
+      ? AuthService.decryptSecret(token)
+      : token;
+    return this.decodeConnectionCode(encoded);
+  }
+
+  private basicAuth(credentials: WordpressCredentials): string {
+    return Buffer.from(
+      `${credentials.username}:${credentials.password}`
+    ).toString('base64');
+  }
+
+  private async normalizeAndValidateDomain(value: string): Promise<string> {
+    const parsed = new URL(String(value || '').trim());
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      throw new Error('Unsafe WordPress URL');
+    }
+
+    parsed.pathname = parsed.pathname.replace(/\/+$/, '');
+    const normalized = parsed.toString().replace(/\/$/, '');
+    if (!(await isSafePublicHttpsUrl(normalized))) {
+      throw new Error('Unsafe WordPress URL');
+    }
+    return normalized;
+  }
+
+  private wordpressFetch(url: string, options: RequestInit = {}) {
+    return this.fetch(url, {
+      ...options,
+      redirect: 'error',
+      // @ts-ignore — undici option, not in lib.dom fetch types
+      dispatcher: ssrfSafeDispatcher,
+    });
+  }
+
+  private safeFilename(value: string): string {
+    try {
+      return (
+        new URL(value).pathname.split('/').pop() || 'featured-image'
+      ).replace(/[^a-zA-Z0-9._-]/g, '_');
+    } catch {
+      return 'featured-image';
+    }
   }
 }

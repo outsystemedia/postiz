@@ -1,11 +1,14 @@
 import {
   IsArray,
+  IsBoolean,
   IsDefined,
   IsIn,
-  IsNumber,
+  IsInt,
+  IsObject,
+  Matches,
   IsOptional,
   IsString,
-  Matches,
+  MaxLength,
   MinLength,
   ValidateNested,
 } from 'class-validator';
@@ -31,17 +34,105 @@ export class WordpressDto {
   type: string;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  slug?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(10000)
+  excerpt?: string;
+
+  @IsOptional()
+  @IsIn(['publish', 'draft', 'pending', 'private'])
+  status?: 'publish' | 'draft' | 'pending' | 'private';
+
+  @IsOptional()
+  @IsInt()
+  author?: number;
+
+  @IsOptional()
+  @IsInt()
+  parent?: number;
+
+  @IsOptional()
+  @IsInt()
+  menu_order?: number;
+
+  @IsOptional()
+  @IsIn(['open', 'closed'])
+  comment_status?: 'open' | 'closed';
+
+  @IsOptional()
+  @IsIn(['open', 'closed'])
+  ping_status?: 'open' | 'closed';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  format?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  template?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  sticky?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  password?: string;
+
+  @IsOptional()
   @IsArray()
-  @IsNumber({}, { each: true })
+  @IsInt({ each: true })
   categories?: number[];
 
   @IsOptional()
   @IsArray()
-  @IsNumber({}, { each: true })
+  @IsInt({ each: true })
   tags?: number[];
 
   @IsOptional()
+  @IsObject()
+  meta?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsIn(['none', 'yoast', 'rank_math'])
+  seo_plugin?: 'none' | 'yoast' | 'rank_math';
+
+  @IsOptional()
   @IsString()
-  @IsIn(['publish', 'draft', 'pending', 'private'])
-  status?: string;
+  seo_title?: string;
+
+  @IsOptional()
+  @IsString()
+  seo_description?: string;
+
+  @IsOptional()
+  @IsString()
+  focus_keyword?: string;
+
+  @IsOptional()
+  @IsString()
+  canonical_url?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  robots_index?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  robots_follow?: boolean;
+
+  @IsOptional()
+  @IsString()
+  og_title?: string;
+
+  @IsOptional()
+  @IsString()
+  og_description?: string;
 }

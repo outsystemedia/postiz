@@ -24,6 +24,7 @@ const mediaStorage = process.env.STORAGE_PROVIDER || 'local';
 
 export class TelegramProvider extends SocialAbstract implements SocialProvider {
   override maxConcurrentJob = 3; // Telegram has moderate bot API limits
+  private bot = telegramBot;
   identifier = 'telegram';
   name = 'Telegram';
   isBetweenSteps = false;
@@ -68,16 +69,15 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     }
     await ioRedis.del(pairKey);
 
-    const chat = await telegramBot.getChat(pairedChatId);
+    const chat = await this.bot.getChat(pairedChatId);
 
-    console.log(JSON.stringify(chat));
     if (!chat?.id) {
       return 'No chat found';
     }
 
     const photo = !chat?.photo?.big_file_id
       ? ''
-      : await telegramBot.getFileLink(chat.photo.big_file_id);
+      : await this.bot.getFileLink(chat.photo.big_file_id);
 
     // Modified id to work with chat.username (public groups/channels) or chat.id (private groups/channels) when chat.username is not available
     return {
@@ -93,7 +93,7 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
 
   async getBotId(query: { id?: number; word: string }) {
     // Added allowed_updates Ensure only necessary updates are fetched
-    const res = await telegramBot.getUpdates({
+    const res = await this.bot.getUpdates({
       ...(query.id ? { offset: query.id } : {}),
       allowed_updates: ['message', 'channel_post'],
     });
@@ -117,7 +117,7 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
         3600
       );
       //get the numberic ID of the bot
-      const botId = (await telegramBot.getMe()).id;
+      const botId = (await this.bot.getMe()).id;
       // check if the bot is an admin in the chat
       const isAdmin = await this.botIsAdmin(chatId, botId);
       // get the messageId of the message that triggered the connection
@@ -126,21 +126,21 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
 
       if (!isAdmin) {
         // alternatively you can replace this with a console.log if you do not want to inform the user of the bot's admin status
-        telegramBot.sendMessage(
+        this.bot.sendMessage(
           chatId,
           "Connection Successful. I don't have admin privileges to delete these messages, please go ahead and remove them yourself."
         );
       } else {
         // Delete the message that triggered the connection
-        await telegramBot.deleteMessage(chatId, connectMessageId);
+        await this.bot.deleteMessage(chatId, connectMessageId);
         // Send success message to the chat
-        const successMessage = await telegramBot.sendMessage(
+        const successMessage = await this.bot.sendMessage(
           chatId,
           'Connection Successful. Message will be deleted in 10 seconds.'
         );
         // Delete the success message after 10 seconds
         setTimeout(async () => {
-          await telegramBot.deleteMessage(chatId, successMessage.message_id);
+          await this.bot.deleteMessage(chatId, successMessage.message_id);
           console.log('Success message deleted.');
         }, 10000);
       }
@@ -242,7 +242,7 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
 
     // if there's no media, bot sends a text message only
     if (processedMedia.length === 0) {
-      const response = await telegramBot.sendMessage(accessToken, text, {
+      const response = await this.bot.sendMessage(accessToken, text, {
         parse_mode: 'HTML',
         ...(replyToMessageId ? { reply_to_message_id: replyToMessageId } : {}),
       });
@@ -258,20 +258,20 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
       };
       const response =
         media.type === 'video'
-          ? await telegramBot.sendVideo(
+          ? await this.bot.sendVideo(
               accessToken,
               media.media,
               options,
               media.fileOptions
             )
           : media.type === 'photo'
-          ? await telegramBot.sendPhoto(
+          ? await this.bot.sendPhoto(
               accessToken,
               media.media,
               options,
               media.fileOptions
             )
-          : await telegramBot.sendDocument(
+          : await this.bot.sendDocument(
               accessToken,
               media.media,
               options,
@@ -290,7 +290,7 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
           parse_mode: 'HTML',
         }));
 
-        const response = await telegramBot.sendMediaGroup(
+        const response = await this.bot.sendMediaGroup(
           accessToken,
           mediaGroup as any[],
           {
@@ -374,7 +374,7 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
 
   async botIsAdmin(chatId: number, botId: number): Promise<boolean> {
     try {
-      const chatMember = await telegramBot.getChatMember(chatId, botId);
+      const chatMember = await this.bot.getChatMember(chatId, botId);
 
       if (
         chatMember.status === 'administrator' ||

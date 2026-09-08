@@ -37,6 +37,21 @@ export class IntegrationRepository {
       : integration;
   }
 
+  // New credential connections are scoped to a brand group. Legacy IDs and
+  // credentials are never overwritten by the self-serve endpoint.
+  async saveCredentialIntegration(org: string, groupId: string, internalId: string, provider: string, name: string, username: string, token: string) {
+    // The credential is already sealed by the credential connection; it also
+    // goes through upstream's at-rest encryption like every other channel token.
+    const data = { name, profile: username, token: await this._encryptionService.encrypt(token), refreshToken: '',
+      tokenExpiration: null, customInstanceDetails: null, refreshNeeded: false,
+      deletedAt: null, disabled: false, customerId: groupId };
+    return this._integration.model.integration.upsert({
+      where: { organizationId_internalId: { organizationId: org, internalId } },
+      create: { ...data, organizationId: org, internalId, rootInternalId: internalId, providerIdentifier: provider, type: 'social', additionalSettings: '[]' },
+      update: data,
+    });
+  }
+
   getMentions(platform: string, q: string) {
     return this._mentions.model.mentions.findMany({
       where: {

@@ -43,8 +43,8 @@ export class IntegrationRepository {
     // The credential is already sealed by the credential connection; it also
     // goes through upstream's at-rest encryption like every other channel token.
     const data = { name, profile: username, token: await this._encryptionService.encrypt(token), refreshToken: '',
-      tokenExpiration: null, customInstanceDetails: null, refreshNeeded: false,
-      deletedAt: null, disabled: false, customerId: groupId };
+      tokenExpiration: null as Date | null, customInstanceDetails: null as string | null, refreshNeeded: false,
+      deletedAt: null as Date | null, disabled: false, customerId: groupId };
     return this._integration.model.integration.upsert({
       where: { organizationId_internalId: { organizationId: org, internalId } },
       create: { ...data, organizationId: org, internalId, rootInternalId: internalId, providerIdentifier: provider, type: 'social', additionalSettings: '[]' },

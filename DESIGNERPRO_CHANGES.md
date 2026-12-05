@@ -59,7 +59,7 @@ All changes below are also individually marked at the top of each file with a
 | `apps/frontend/next.config.js` | **Modified.** Enables Next's standalone output with the workspace root as its tracing boundary so frontend runtime files can be copied without the full monorepo dependency tree. | 2026-08-24 |
 | `var/docker/trace-runtime.mjs` | **New file.** Traces the compiled backend and orchestrator dependency closure, retains Prisma's dynamically loaded client/engines, and assembles the minimal Docker runtime filesystem. | 2026-08-24 |
 | `var/docker/runtime-processes.config.cjs` | **New file.** Starts backend, orchestrator and the Next standalone server directly under PM2; the `.config.cjs` suffix is required for PM2 7 to load it as an ecosystem declaration. | 2026-08-24 |
-| `var/docker/start-runtime.sh` | **New file.** Runs the existing Prisma schema push using the traced CLI, then launches the runtime PM2 declaration without requiring pnpm. | 2026-08-24 |
+| `var/docker/start-runtime.sh` | **New file.** Runs the existing Prisma schema push using the traced CLI, then launches the runtime PM2 declaration without requiring pnpm. Since 2026-12-05 the push runs without `--accept-data-loss`. | 2026-08-24, 2026-12-05 |
 
 ## Rebase onto v2.26.1 (2026-12-05)
 
@@ -94,7 +94,7 @@ and repository persist brand-scoped identities and AES-GCM credential envelopes.
 No schema change or rewrite of existing integration rows is required. Telegram's
 existing media sender now reads an instance bot client, retaining the global bot
 for legacy connections. Sentry telemetry redacts credentials and token-bearing
-URLs. Staging setup and manual checks are documented in `ops/selfserve-staging`.
+URLs.
 
 Hashnode's May 2026 removal of free API access prevents the original "no paid
 API" requirement for that channel. Its current PAT flow reports the limitation.

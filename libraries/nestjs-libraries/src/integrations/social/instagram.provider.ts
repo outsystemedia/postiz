@@ -21,6 +21,7 @@ import {
 import { InstagramDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/instagram.dto';
 import { Integration } from '@prisma/client';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
+import { decryptMetaProviderToken } from '@gitroom/nestjs-libraries/integrations/social/meta.token';
 import {
   FacebookProvider,
   META_GRAPH_API_VERSION,
@@ -51,14 +52,16 @@ export class InstagramProvider
   pageRequiredToPost = true;
   noRefreshBeforeCall = true;
   toolTip = 'Instagram must be business and connected to a Facebook page';
+  // DesignerPRO: same approved permission set as the Facebook provider, so
+  // either side connects the Page and its linked Instagram in one go
   scopes = [
     'instagram_basic',
     'pages_show_list',
     'pages_read_engagement',
-    'business_management',
+    'pages_manage_posts',
+    'pages_manage_engagement',
     'instagram_content_publish',
     'instagram_manage_comments',
-    'instagram_manage_insights',
   ];
   // automations: page webhooks and private replies to comments
   optionalScopes = ['pages_manage_metadata', 'instagram_manage_messages'];
@@ -75,6 +78,10 @@ export class InstagramProvider
   ): Promise<string | true> {
     if (!firstPost?.length) {
       return 'Should have at least one media';
+    }
+    // DesignerPRO addition
+    if (settings?.post_type === 'story' && firstPost.length !== 1) {
+      return 'Instagram Stories support exactly one media attachment per publication';
     }
     if (firstPost.length > 20) {
       return 'Instagram carousel only supports up to 20 media attachments';
@@ -111,13 +118,33 @@ export class InstagramProvider
   }
 
   async refreshToken(refresh_token: string): Promise<AuthTokenDetails> {
+    // DesignerPRO addition: renew the long-lived user token
+    refresh_token = decryptMetaProviderToken(refresh_token);
+    const response = await (
+      await fetch(
+        `https://graph.facebook.com/${META_GRAPH_API_VERSION}/oauth/access_token` +
+          `?grant_type=fb_exchange_token` +
+          `&client_id=${process.env.FACEBOOK_APP_ID}` +
+          `&client_secret=${process.env.FACEBOOK_APP_SECRET}` +
+          `&fb_exchange_token=${encodeURIComponent(refresh_token)}`
+      )
+    ).json();
+    if (!response.access_token) {
+      throw new Error('Could not refresh Instagram access token');
+    }
+
+    const profile = await (
+      await fetch(
+        `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me?fields=id,name,picture&access_token=${response.access_token}`
+      )
+    ).json();
     return {
-      refreshToken: '',
-      expiresIn: 0,
-      accessToken: '',
-      id: '',
-      name: '',
-      picture: '',
+      refreshToken: response.access_token,
+      expiresIn: response.expires_in ?? 60 * 24 * 60 * 60,
+      accessToken: response.access_token,
+      id: String(profile.id ?? ''),
+      name: profile.name ?? '',
+      picture: profile.picture?.data?.url ?? '',
       username: '',
     };
   }
@@ -572,6 +599,7 @@ export class InstagramProvider
 
   @DashboardFunction()
   async pages(token: string) {
+    token = decryptMetaProviderToken(token);
     const [accessToken, userToken] = token.split('___');
     const seenPageIds = new Set<string>();
     const allFacebookPages: any[] = [];
@@ -596,40 +624,6 @@ export class InstagramProvider
     await fetchPaginated(
       `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/accounts?fields=id,instagram_business_account,username,name,access_token,picture.type(large)&limit=100&access_token=${accessToken}`
     );
-
-    // Also fetch pages via Business Manager API to discover pages
-    // not selected during the OAuth page selection step
-    try {
-      let bizUrl:
-        | string
-        | undefined = `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/businesses?access_token=${accessToken}`;
-
-      while (bizUrl) {
-        const bizResponse = await (await fetch(bizUrl)).json();
-        if (bizResponse.data) {
-          for (const business of bizResponse.data) {
-            try {
-              await fetchPaginated(
-                `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${business.id}/owned_pages?fields=id,instagram_business_account,username,name,access_token,picture.type(large)&limit=100&access_token=${accessToken}`
-              );
-            } catch {
-              // Continue with other businesses
-            }
-
-            try {
-              await fetchPaginated(
-                `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${business.id}/client_pages?fields=id,instagram_business_account,username,name,access_token,picture.type(large)&limit=100&access_token=${accessToken}`
-              );
-            } catch {
-              // Continue with other businesses
-            }
-          }
-        }
-        bizUrl = bizResponse.paging?.next;
-      }
-    } catch {
-      // Business Manager API not available for all users
-    }
 
     const onlyConnectedAccounts = await Promise.all(
       allFacebookPages
@@ -661,6 +655,7 @@ export class InstagramProvider
     token: string,
     data: { pageId: string; id: string }
   ) {
+    token = decryptMetaProviderToken(token);
     const [accessToken, userToken] = token.split('___');
     const { access_token, ...all } = await (
       await fetch(

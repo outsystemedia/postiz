@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
   HttpException,
   Param,
   Post,
@@ -28,6 +29,8 @@ import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/o
 import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 import { ThrottlerRealIpGuard } from '@gitroom/nestjs-libraries/throttler/throttler.provider';
 import { PermissionsService } from '@gitroom/backend/services/auth/permissions/permissions.service';
+import { randomUUID } from 'crypto';
+import { verifyMetaDeletionSignedRequest } from './meta.data.deletion';
 
 @ApiTags('Integrations')
 @Controller('/integrations')
@@ -43,6 +46,96 @@ export class NoAuthIntegrationsController {
   @Get('/')
   getIntegrations() {
     return this._integrationManager.getAllIntegrations();
+  }
+
+  /**
+   * Meta invokes this URL when a person removes the app and requests that
+   * their data be deleted. The signed_request is verified before any lookup.
+   */
+  @Post('/meta/data-deletion')
+  @HttpCode(200)
+  async deleteMetaData(@Body('signed_request') signedRequest: string) {
+    const apps = [
+      {
+        appId: process.env.FACEBOOK_APP_ID,
+        appSecret: process.env.FACEBOOK_APP_SECRET ?? '',
+        providers: ['facebook', 'instagram'],
+      },
+      {
+        appId: process.env.INSTAGRAM_APP_ID,
+        appSecret: process.env.INSTAGRAM_APP_SECRET ?? '',
+        providers: ['instagram-standalone'],
+      },
+      {
+        appId: process.env.THREADS_APP_ID,
+        appSecret: process.env.THREADS_APP_SECRET ?? '',
+        providers: ['threads'],
+      },
+    ]
+      .filter((app) => app.appSecret)
+      .reduce<
+        Array<{ appId?: string; appSecret: string; providers: string[] }>
+      >((grouped, app) => {
+        const existing = grouped.find(
+          (candidate) =>
+            candidate.appId === app.appId &&
+            candidate.appSecret === app.appSecret
+        );
+        if (existing) {
+          existing.providers = [
+            ...new Set([...existing.providers, ...app.providers]),
+          ];
+        } else {
+          grouped.push({ ...app });
+        }
+        return grouped;
+      }, []);
+
+    if (!apps.length) {
+      throw new HttpException('Meta data deletion is not configured', 503);
+    }
+
+    let verified: ReturnType<typeof verifyMetaDeletionSignedRequest>;
+    try {
+      verified = verifyMetaDeletionSignedRequest(signedRequest, apps);
+    } catch {
+      throw new HttpException('Invalid Meta signed_request', 400);
+    }
+
+    await this._integrationService.deleteMetaUserData(
+      verified.userId,
+      verified.providers
+    );
+
+    const confirmationCode = randomUUID();
+    const configuredBackend = process.env.NEXT_PUBLIC_BACKEND_URL?.replace(
+      /\/$/,
+      ''
+    );
+    const fallbackBackend = `${String(process.env.FRONTEND_URL ?? '').replace(
+      /\/$/,
+      ''
+    )}/api`;
+
+    return {
+      url: `${
+        configuredBackend || fallbackBackend
+      }/integrations/meta/data-deletion/status/${confirmationCode}`,
+      confirmation_code: confirmationCode,
+    };
+  }
+
+  @Get('/meta/data-deletion/status/:confirmationCode')
+  metaDataDeletionStatus(@Param('confirmationCode') confirmationCode: string) {
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        confirmationCode
+      )
+    ) {
+      throw new HttpException('Invalid confirmation code', 400);
+    }
+
+    return { status: 'completed', confirmation_code: confirmationCode };
   }
 
   @Post('/social-connect/:integration')
@@ -363,14 +456,24 @@ export class NoAuthIntegrationsController {
     // can hand it back to a Public API caller polling for the outcome,
     // instead of the caller having to diff integration list snapshots and
     // guess. TTL matches the DesignerPRO-side pending-connection window.
-    if (body.state) {
+    // Two-step providers are not connected until the user explicitly selects
+    // a Page/profile below. Publishing an intermediate login identity here
+    // made external callers claim the person's Facebook identity before the
+    // selection screen was completed.
+    if (body.state && (!integrationProvider.isBetweenSteps || refresh)) {
       await ioRedis.set(
         `connect-result:${body.state}`,
         JSON.stringify({
-          id: createUpdate.id,
-          name: createUpdate.name,
-          identifier: createUpdate.providerIdentifier,
-          picture: createUpdate.picture ?? null,
+          integrations: [
+            {
+              id: createUpdate.id,
+              name: createUpdate.name,
+              identifier: createUpdate.providerIdentifier,
+              picture: createUpdate.picture ?? null,
+              profile: createUpdate.profile ?? null,
+              externalId: createUpdate.internalId,
+            },
+          ],
         }),
         'EX',
         600
@@ -442,7 +545,32 @@ export class NoAuthIntegrationsController {
 
     const org = await this._organizationService.getOrgById(organization);
 
-    return this._integrationService.saveProviderPage(org.id, id, body);
+    const result = await this._integrationService.saveProviderPage(
+      org.id,
+      id,
+      body
+    );
+    const integrations = result.integrations.map((integration) => ({
+      id: integration.id,
+      name: integration.name,
+      identifier: integration.providerIdentifier,
+      picture: integration.picture ?? null,
+      profile: integration.profile ?? null,
+      externalId: integration.internalId,
+      metaPageId: result.metaPageId ?? null,
+    }));
+
+    // Only this point represents a completed two-step connection: the user
+    // selected an actual Facebook Page or professional Instagram account and
+    // the linked counterpart (when available) has also been persisted.
+    await ioRedis.set(
+      `connect-result:${body.state}`,
+      JSON.stringify({ integrations }),
+      'EX',
+      600
+    );
+
+    return { success: true, integrations };
   }
 
   // The page of a connect link (POST /public/v1/integrations/connect), the

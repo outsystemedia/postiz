@@ -47,7 +47,15 @@ export class IntegrationRepository {
       deletedAt: null as Date | null, disabled: false, customerId: groupId };
     return this._integration.model.integration.upsert({
       where: { organizationId_internalId: { organizationId: org, internalId } },
-      create: { ...data, organizationId: org, internalId, rootInternalId: internalId, providerIdentifier: provider, type: 'social', additionalSettings: '[]' },
+      create: {
+        ...data,
+        organizationId: org,
+        internalId,
+        rootInternalId: internalId,
+        providerIdentifier: provider,
+        type: 'social',
+        additionalSettings: '[]',
+      },
       update: data,
     });
   }
@@ -590,6 +598,10 @@ export class IntegrationRepository {
         type: type as any,
         name,
         providerIdentifier: provider,
+        // A completed authentication always makes the selected channel usable.
+        // Keep this explicit for both sides of the upsert so a reconnect can
+        // never preserve a stale disabled state.
+        disabled: false,
         token,
         profile: username,
         ...(picture ? { picture } : {}),
@@ -610,7 +622,13 @@ export class IntegrationRepository {
           ? JSON.stringify(additionalSettings)
           : '[]',
       },
-      update,
+      update: {
+        ...update,
+        // DesignerPRO: a completed (re)connect always leaves the channel
+        // usable. Only this upsert path: a token renewal (above) keeps the
+        // disabled state upstream's plan limits may have set.
+        disabled: false,
+      },
     });
 
     if (oneTimeToken) {
@@ -1085,6 +1103,13 @@ export class IntegrationRepository {
       },
       data: {
         deletedAt: new Date(),
+        disabled: true,
+        refreshNeeded: false,
+        inBetweenSteps: false,
+        token: '',
+        refreshToken: null,
+        tokenExpiration: null,
+        customInstanceDetails: null,
       },
     });
   }
@@ -1136,6 +1161,58 @@ export class IntegrationRepository {
         },
       });
     }
+  }
+
+  /**
+   * Fulfil a verified Meta user-data deletion request. Posts are retained only
+   * as anonymized tombstones so their relational links remain valid.
+   */
+  async deleteMetaUserData(userId: string, providers: string[]) {
+    const integrations = await this._integration.model.integration.findMany({
+      where: {
+        providerIdentifier: { in: providers },
+        OR: [{ rootInternalId: userId }, { internalId: userId }],
+      },
+      select: { id: true },
+    });
+    const integrationIds = integrations.map(({ id }) => id);
+    if (!integrationIds.length) return { deleted: 0 };
+
+    await this._posts.model.post.updateMany({
+      where: { integrationId: { in: integrationIds } },
+      data: {
+        content: '',
+        title: null,
+        description: null,
+        settings: null,
+        image: null,
+        releaseId: null,
+        releaseURL: null,
+        error: null,
+        deletedAt: new Date(),
+      },
+    });
+
+    await this._integration.model.integration.updateMany({
+      where: { id: { in: integrationIds } },
+      data: {
+        name: 'Deleted Meta account',
+        picture: null,
+        profile: null,
+        token: '',
+        refreshToken: null,
+        tokenExpiration: null,
+        customInstanceDetails: null,
+        additionalSettings: '[]',
+        rootInternalId: null,
+        disabled: true,
+        refreshNeeded: false,
+        inBetweenSteps: false,
+        deletedAt: new Date(),
+      },
+    });
+
+    return { deleted: integrationIds.length };
   }
 
   async checkForDeletedOnceAndUpdate(org: string, page: string) {

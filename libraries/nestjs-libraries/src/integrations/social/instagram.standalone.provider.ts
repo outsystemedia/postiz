@@ -18,6 +18,7 @@ import { InstagramProvider } from '@gitroom/nestjs-libraries/integrations/social
 import { META_GRAPH_API_VERSION } from '@gitroom/nestjs-libraries/integrations/social/facebook.provider';
 import { Integration } from '@prisma/client';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
+import { decryptMetaProviderToken } from '@gitroom/nestjs-libraries/integrations/social/meta.token';
 import {
   AutomationAction,
   requestedScopes,
@@ -45,7 +46,8 @@ export class InstagramStandaloneProvider
     'instagram_business_basic',
     'instagram_business_content_publish',
     'instagram_business_manage_comments',
-    'instagram_business_manage_insights',
+    // DesignerPRO: not part of the approved App Review
+    // 'instagram_business_manage_insights',
   ];
   // automations: private replies to comments
   optionalScopes = ['instagram_business_manage_messages'];
@@ -57,12 +59,44 @@ export class InstagramStandaloneProvider
     return 2200;
   }
 
+  // DesignerPRO addition: fail loudly on a missing OAuth configuration
+  private appCredentials() {
+    const appId = process.env.INSTAGRAM_APP_ID?.trim();
+    const appSecret = process.env.INSTAGRAM_APP_SECRET?.trim();
+    if (!appId || !appSecret) {
+      throw new Error(
+        'Instagram Login is not configured: INSTAGRAM_APP_ID and INSTAGRAM_APP_SECRET are required'
+      );
+    }
+    return { appId, appSecret };
+  }
+
+  private oauthRedirectUri() {
+    const frontendUrl = process.env.FRONTEND_URL?.replace(/\/$/, '');
+    if (!frontendUrl) {
+      throw new Error(
+        'Instagram Login is not configured: FRONTEND_URL is required'
+      );
+    }
+    const publicUrl = frontendUrl.startsWith('https://')
+      ? frontendUrl
+      : `https://redirectmeto.com/${frontendUrl}`;
+    return `${publicUrl}/integrations/social/instagram-standalone`;
+  }
+
   override async checkValidity(
     [firstPost]: Array<ValidityMedia[]>,
     settings: any
   ): Promise<string | true> {
     if (!firstPost?.length) {
       return 'Should have at least one media';
+    }
+    // DesignerPRO additions
+    if (settings?.post_type === 'story' && firstPost.length !== 1) {
+      return 'Instagram Stories support exactly one media attachment per publication';
+    }
+    if (settings?.audio?.id) {
+      return 'Audio search is only supported by Instagram connected through Facebook';
     }
     if (firstPost.length > 20) {
       return 'Instagram carousel only supports up to 20 media attachments';
@@ -97,6 +131,7 @@ export class InstagramStandaloneProvider
   }
 
   async refreshToken(refresh_token: string): Promise<AuthTokenDetails> {
+    refresh_token = decryptMetaProviderToken(refresh_token);
     const { access_token } = await (
       await fetch(
         `https://graph.instagram.com/refresh_access_token?grant_type=ig_refresh_token&access_token=${refresh_token}`
@@ -126,21 +161,20 @@ export class InstagramStandaloneProvider
   }
 
   async generateAuthUrl() {
-    const state = makeSecureId(6);
+    const { appId } = this.appCredentials();
+    const state = makeSecureId(24);
     return {
       url:
-        `https://www.instagram.com/oauth/authorize?enable_fb_login=0&client_id=${
-          process.env.INSTAGRAM_APP_ID
-        }&redirect_uri=${encodeURIComponent(
-          `${
-            process?.env.FRONTEND_URL?.indexOf('https') == -1
-              ? `https://redirectmeto.com/${process?.env.FRONTEND_URL}`
-              : `${process?.env.FRONTEND_URL}`
-          }/integrations/social/instagram-standalone`
+        // DesignerPRO: enable_fb_login=1 lets people sign in with the
+        // Facebook account their professional Instagram is linked to
+        `https://www.instagram.com/oauth/authorize?enable_fb_login=1&client_id=${encodeURIComponent(
+          appId
+        )}&redirect_uri=${encodeURIComponent(
+          this.oauthRedirectUri()
         )}&response_type=code&scope=${encodeURIComponent(
           requestedScopes(this).join(',')
         )}` + `&state=${state}`,
-      codeVerifier: makeSecureId(10),
+      codeVerifier: makeSecureId(32),
       state,
     };
   }
@@ -150,18 +184,12 @@ export class InstagramStandaloneProvider
     codeVerifier: string;
     refresh: string;
   }) {
+    const { appId, appSecret } = this.appCredentials();
     const formData = new FormData();
-    formData.append('client_id', process.env.INSTAGRAM_APP_ID!);
-    formData.append('client_secret', process.env.INSTAGRAM_APP_SECRET!);
+    formData.append('client_id', appId);
+    formData.append('client_secret', appSecret);
     formData.append('grant_type', 'authorization_code');
-    formData.append(
-      'redirect_uri',
-      `${
-        process?.env.FRONTEND_URL?.indexOf('https') == -1
-          ? `https://redirectmeto.com/${process?.env.FRONTEND_URL}`
-          : `${process?.env.FRONTEND_URL}`
-      }/integrations/social/instagram-standalone`
-    );
+    formData.append('redirect_uri', this.oauthRedirectUri());
     formData.append('code', params.code);
 
     const getAccessToken = await (
@@ -185,9 +213,9 @@ export class InstagramStandaloneProvider
       await fetch(
         'https://graph.instagram.com/access_token' +
           '?grant_type=ig_exchange_token' +
-          `&client_id=${process.env.INSTAGRAM_APP_ID}` +
-          `&client_secret=${process.env.INSTAGRAM_APP_SECRET}` +
-          `&access_token=${getAccessToken.access_token}`
+          `&client_id=${encodeURIComponent(appId)}` +
+          `&client_secret=${encodeURIComponent(appSecret)}` +
+          `&access_token=${encodeURIComponent(getAccessToken.access_token)}`
       )
     ).json();
 

@@ -9,6 +9,7 @@ import { EncryptionInterface } from '@gitroom/nestjs-libraries/encryption/encryp
 import { EmptyProvider } from '@gitroom/nestjs-libraries/encryption/empty.provider';
 import { LocalProvider } from '@gitroom/nestjs-libraries/encryption/local.provider';
 import { AwsKmsProvider } from '@gitroom/nestjs-libraries/encryption/aws.kms.provider';
+import { unwrapMetaProviderTokens } from '@gitroom/nestjs-libraries/integrations/social/meta.token';
 
 // An encrypted value is stored as enc:v1:<key id>:<base64 of iv + data + tag>,
 // anything without the prefix is a plain value that was stored before the
@@ -138,7 +139,11 @@ export class EncryptionService implements OnModuleInit {
   }
 
   async decryptFields<T extends object>(row: T, fields: readonly (keyof T)[]) {
-    return this.changeFields(row, fields, (value) => this.decrypt(value));
+    // DesignerPRO: Meta tokens may also carry the fork's secret:v1 layer
+    return unwrapMetaProviderTokens(
+      await this.changeFields(row, fields, (value) => this.decrypt(value)),
+      fields
+    );
   }
 
   private async changeFields<T extends object>(

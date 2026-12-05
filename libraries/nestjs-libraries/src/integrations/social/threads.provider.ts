@@ -12,6 +12,7 @@ import dayjs from 'dayjs';
 import {
   BadBody,
   SocialAbstract,
+  ValidityMedia,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import { capitalize, chunk } from 'lodash';
 import { Plug } from '@gitroom/helpers/decorators/plug.decorator';
@@ -19,6 +20,8 @@ import { Integration } from '@prisma/client';
 import { stripHtmlValidation } from '@gitroom/helpers/utils/strip.html.validation';
 import { hasExtension } from '@gitroom/helpers/utils/has.extension';
 import { ThreadsDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/threads.dto';
+import type { ThreadsReplyControl } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/threads.dto';
+import { decryptMetaProviderToken } from '@gitroom/nestjs-libraries/integrations/social/meta.token';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
 
 @Rules(
@@ -32,7 +35,9 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     'threads_basic',
     'threads_content_publish',
     'threads_manage_replies',
-    'threads_manage_insights',
+    // DesignerPRO: threads_manage_insights is not part of the approved App
+    // Review, requesting it would fail the login for every non-tester.
+    // 'threads_manage_insights',
     // 'threads_profile_discovery',
   ];
   override maxConcurrentJob = 20; // Threads limits are per profile
@@ -44,6 +49,68 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
   dto = ThreadsDto;
   maxLength() {
     return 500;
+  }
+
+  // DesignerPRO addition: reject what Threads would refuse before publishing
+  override async checkValidity(
+    posts: Array<ValidityMedia[]>
+  ): Promise<string | true> {
+    for (const media of posts) {
+      if (media.length > 20) {
+        return 'Threads supports at most 20 media items per post';
+      }
+      if (
+        media.some(
+          (item) =>
+            !hasExtension(item.path, 'mp4') &&
+            !hasExtension(item.path, 'jpg') &&
+            !hasExtension(item.path, 'jpeg') &&
+            !hasExtension(item.path, 'png')
+        )
+      ) {
+        return 'Threads supports JPG, PNG, or MP4 media';
+      }
+    }
+    return true;
+  }
+
+  // DesignerPRO addition: fail loudly on a missing OAuth configuration
+  private appCredentials() {
+    const appId = process.env.THREADS_APP_ID?.trim();
+    const appSecret = process.env.THREADS_APP_SECRET?.trim();
+    if (!appId || !appSecret) {
+      throw new Error(
+        'Threads OAuth is not configured: THREADS_APP_ID and THREADS_APP_SECRET are required'
+      );
+    }
+    return { appId, appSecret };
+  }
+
+  private oauthRedirectUri() {
+    const frontendUrl = process.env.FRONTEND_URL?.replace(/\/$/, '');
+    if (!frontendUrl) {
+      throw new Error(
+        'Threads OAuth is not configured: FRONTEND_URL is required'
+      );
+    }
+    const publicUrl = frontendUrl.startsWith('https://')
+      ? frontendUrl
+      : `https://redirectmeto.com/${frontendUrl}`;
+    return `${publicUrl}/integrations/social/threads`;
+  }
+
+  // DesignerPRO addition: reply_control and topic_tag publishing options
+  private publicationOptions(settings?: {
+    reply_control?: string;
+    topic_tag?: string;
+  }): Record<string, string> {
+    const topicTag = settings?.topic_tag?.trim().replace(/^#+/, '');
+    return {
+      ...(settings?.reply_control
+        ? { reply_control: settings.reply_control as ThreadsReplyControl }
+        : {}),
+      ...(topicTag ? { topic_tag: topicTag } : {}),
+    };
   }
 
   override handleErrors(body: string):
@@ -104,6 +171,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
   }
 
   async refreshToken(refresh_token: string): Promise<AuthTokenDetails> {
+    refresh_token = decryptMetaProviderToken(refresh_token);
     const { access_token } = await (
       await this.fetch(
         `https://graph.threads.net/refresh_access_token?grant_type=th_refresh_token&access_token=${refresh_token}`
@@ -121,26 +189,22 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       refreshToken: access_token,
       expiresIn: dayjs().add(58, 'days').unix() - dayjs().unix(),
       picture: picture || '',
-      username: '',
+      username,
     };
   }
 
   async generateAuthUrl() {
-    const state = makeSecureId(6);
+    const { appId } = this.appCredentials();
+    const state = makeSecureId(24);
     return {
       url:
         'https://www.threads.net/oauth/authorize' +
-        `?client_id=${process.env.THREADS_APP_ID}` +
-        `&redirect_uri=${encodeURIComponent(
-          `${
-            process?.env.FRONTEND_URL?.indexOf('https') == -1
-              ? `https://redirectmeto.com/${process?.env.FRONTEND_URL}`
-              : `${process?.env.FRONTEND_URL}`
-          }/integrations/social/threads`
-        )}` +
+        `?client_id=${encodeURIComponent(appId)}` +
+        `&redirect_uri=${encodeURIComponent(this.oauthRedirectUri())}` +
         `&state=${state}` +
+        '&response_type=code' +
         `&scope=${encodeURIComponent(this.scopes.join(','))}`,
-      codeVerifier: makeSecureId(10),
+      codeVerifier: makeSecureId(32),
       state,
     };
   }
@@ -150,20 +214,15 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     codeVerifier: string;
     refresh?: string;
   }) {
+    const { appId, appSecret } = this.appCredentials();
     const getAccessToken = await (
       await this.fetch(
         'https://graph.threads.net/oauth/access_token' +
-          `?client_id=${process.env.THREADS_APP_ID}` +
-          `&redirect_uri=${encodeURIComponent(
-            `${
-              process?.env.FRONTEND_URL?.indexOf('https') == -1
-                ? `https://redirectmeto.com/${process?.env.FRONTEND_URL}`
-                : `${process?.env.FRONTEND_URL}`
-            }/integrations/social/threads`
-          )}` +
+          `?client_id=${encodeURIComponent(appId)}` +
+          `&redirect_uri=${encodeURIComponent(this.oauthRedirectUri())}` +
           `&grant_type=authorization_code` +
-          `&client_secret=${process.env.THREADS_APP_SECRET}` +
-          `&code=${params.code}`
+          `&client_secret=${encodeURIComponent(appSecret)}` +
+          `&code=${encodeURIComponent(params.code)}`
       )
     ).json();
 
@@ -171,8 +230,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       await this.fetch(
         'https://graph.threads.net/access_token' +
           '?grant_type=th_exchange_token' +
-          `&client_secret=${process.env.THREADS_APP_SECRET}` +
-          `&access_token=${getAccessToken.access_token}`
+          `&client_secret=${encodeURIComponent(appSecret)}` +
+          `&access_token=${encodeURIComponent(getAccessToken.access_token)}`
       )
     ).json();
 
@@ -271,7 +330,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     message: string,
     isCarouselItem = false,
     replyToId?: string,
-    madeWithAi = false
+    madeWithAi = false,
+    options: Record<string, string> = {}
   ): Promise<string> {
     const mediaType = hasExtension(media.path, 'mp4')
       ? 'video_url'
@@ -284,8 +344,10 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       // is_made_with_ai is rejected on carousel items, it goes on the carousel
       // container instead
       ...(madeWithAi && !isCarouselItem ? { is_made_with_ai: 'true' } : {}),
+      ...(isCarouselItem ? {} : options),
       media_type: mediaType === 'video_url' ? 'VIDEO' : 'IMAGE',
-      text: message,
+      // DesignerPRO: carousel items carry no text, the carousel has it
+      ...(message ? { text: message } : {}),
       access_token: accessToken,
     });
 
@@ -307,7 +369,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     media: { path: string }[],
     message: string,
     replyToId?: string,
-    madeWithAi = false
+    madeWithAi = false,
+    options: Record<string, string> = {}
   ): Promise<string> {
     // Create each media item
     const mediaIds = [];
@@ -316,7 +379,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         userId,
         accessToken,
         mediaItem,
-        message,
+        '',
         true
       );
       mediaIds.push(mediaId);
@@ -334,6 +397,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       children: mediaIds.join(','),
       ...(replyToId ? { reply_to_id: replyToId } : {}),
       ...(madeWithAi ? { is_made_with_ai: 'true' } : {}),
+      ...options,
       access_token: accessToken,
     });
 
@@ -355,7 +419,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     message: string,
     replyToId?: string,
     quoteId?: string,
-    madeWithAi = false
+    madeWithAi = false,
+    options: Record<string, string> = {}
   ): Promise<string> {
     const form = new FormData();
     form.append('media_type', 'TEXT');
@@ -372,6 +437,10 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
 
     if (quoteId) {
       form.append('quote_post_id', quoteId);
+    }
+
+    for (const [key, value] of Object.entries(options)) {
+      form.append(key, value);
     }
 
     const { id: contentId, ...all } = await (
@@ -417,6 +486,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     quoteId?: string
   ): Promise<string> {
     const madeWithAi = this.assetBoolean(postDetails.settings?.made_with_ai);
+    const options = this.publicationOptions(postDetails.settings);
 
     // Handle content creation based on media type
     if (!postDetails.media || postDetails.media.length === 0) {
@@ -427,7 +497,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         postDetails.message,
         replyToId,
         quoteId,
-        madeWithAi
+        madeWithAi,
+        options
       );
     } else if (postDetails.media.length === 1) {
       // Single media content
@@ -438,7 +509,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         postDetails.message,
         false,
         replyToId,
-        madeWithAi
+        madeWithAi,
+        options
       );
     } else {
       // Carousel content
@@ -448,7 +520,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         postDetails.media,
         postDetails.message,
         replyToId,
-        madeWithAi
+        madeWithAi,
+        options
       );
     }
   }
@@ -479,6 +552,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       active_thread_finisher: boolean;
       thread_finisher: string;
       made_with_ai?: boolean;
+      reply_control?: string;
+      topic_tag?: string;
     }>[],
     integration: Integration
   ): Promise<PostResponse[]> {
@@ -488,6 +563,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
 
     const [firstPost] = postDetails;
     const madeWithAi = this.assetBoolean(firstPost.settings?.made_with_ai);
+    const options = this.publicationOptions(firstPost.settings);
 
     // Carousels: only create the child containers here, the carousel container
     // itself is created by finalizePost once the children are processed.
@@ -499,7 +575,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
             userId,
             accessToken,
             mediaItem,
-            firstPost.message,
+            '',
             true
           )
         );
@@ -516,6 +592,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
             childIds,
             message: firstPost.message,
             ...(madeWithAi ? { madeWithAi } : {}),
+            ...(Object.keys(options).length ? { options } : {}),
           },
         },
       ];
@@ -531,7 +608,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
             firstPost.message,
             undefined,
             undefined,
-            madeWithAi
+            madeWithAi,
+            options
           )
         : await this.createSingleMediaContent(
             userId,
@@ -540,7 +618,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
             firstPost.message,
             false,
             undefined,
-            madeWithAi
+            madeWithAi,
+            options
           );
 
     return [
@@ -562,6 +641,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       containerId?: string;
       message?: string;
       madeWithAi?: boolean;
+      options?: Record<string, string>;
     },
     integration: Integration
   ): Promise<PendingCheckResponse> {
@@ -608,6 +688,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       containerId?: string;
       message?: string;
       madeWithAi?: boolean;
+      options?: Record<string, string>;
     },
     integration: Integration
   ): Promise<PendingCheckResponse> {
@@ -620,6 +701,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         media_type: 'CAROUSEL',
         children: (pendingData.childIds || []).join(','),
         ...(pendingData.madeWithAi ? { is_made_with_ai: 'true' } : {}),
+        ...(pendingData.options || {}),
         access_token: accessToken,
       });
 
@@ -663,6 +745,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       active_thread_finisher: boolean;
       thread_finisher: string;
       made_with_ai?: boolean;
+      reply_control?: string;
+      topic_tag?: string;
     }>[],
     integration: Integration
   ): Promise<PostResponse[]> {
@@ -737,6 +821,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       active_thread_finisher: boolean;
       thread_finisher: string;
       made_with_ai?: boolean;
+      reply_control?: string;
+      topic_tag?: string;
     }>[],
     integration: Integration
   ): Promise<PostResponse[]> {

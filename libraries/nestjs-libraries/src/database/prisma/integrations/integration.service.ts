@@ -35,6 +35,10 @@ import {
   EncryptionService,
   integrationEncryptedFields,
 } from '@gitroom/nestjs-libraries/services/encryption.service';
+import {
+  decryptMetaProviderToken,
+  encryptMetaProviderToken,
+} from '@gitroom/nestjs-libraries/integrations/social/meta.token';
 
 dayjs.extend(utc);
 
@@ -95,8 +99,24 @@ export class IntegrationService {
     return this._integrationRepository.checkPreviousConnections(org, id);
   }
 
-  saveCredentialIntegration(org: string, groupId: string, internalId: string, provider: string, name: string, username: string, token: string) {
-    return this._integrationRepository.saveCredentialIntegration(org, groupId, internalId, provider, name, username, token);
+  saveCredentialIntegration(
+    org: string,
+    groupId: string,
+    internalId: string,
+    provider: string,
+    name: string,
+    username: string,
+    token: string
+  ) {
+    return this._integrationRepository.saveCredentialIntegration(
+      org,
+      groupId,
+      internalId,
+      provider,
+      name,
+      username,
+      token
+    );
   }
 
   async createOrUpdateIntegration(
@@ -145,8 +165,8 @@ export class IntegrationService {
       type,
       internalId,
       provider,
-      token,
-      refreshToken,
+      encryptMetaProviderToken(provider, token),
+      encryptMetaProviderToken(provider, refreshToken),
       expiresIn,
       username,
       isBetweenSteps,
@@ -553,6 +573,10 @@ export class IntegrationService {
     return this._integrationRepository.deleteChannel(org, id);
   }
 
+  async deleteMetaUserData(userId: string, providers: string[]) {
+    return this._integrationRepository.deleteMetaUserData(userId, providers);
+  }
+
   async disableIntegrations(org: string, totalChannels: number) {
     return this._integrationRepository.disableIntegrations(org, totalChannels);
   }
@@ -591,10 +615,58 @@ export class IntegrationService {
       );
     }
 
+    const providerIdentifier = getIntegration.providerIdentifier;
+    const isFacebook = providerIdentifier === 'facebook';
+    const isInstagram = providerIdentifier === 'instagram';
+    if (isFacebook && !String(data?.page ?? '').trim()) {
+      throw new HttpException(
+        'Select a Facebook Page before continuing',
+        HttpStatus.BAD_REQUEST
+      );
+    }
+    if (
+      isInstagram &&
+      (!String(data?.id ?? '').trim() || !String(data?.pageId ?? '').trim())
+    ) {
+      throw new HttpException(
+        'Select an Instagram professional account before continuing',
+        HttpStatus.BAD_REQUEST
+      );
+    }
+
+    // Keep the original user token until both selected assets have been
+    // resolved. Updating the primary row replaces its token with the Page
+    // token, which is intentionally narrower and can no longer discover the
+    // linked account.
+    const sourceToken = getIntegration.token;
+    const sourceUserToken = decryptMetaProviderToken(
+      getIntegration.refreshToken || getIntegration.token
+    );
+    const rootInternalId =
+      getIntegration.rootInternalId || getIntegration.internalId;
+    const expiresIn = getIntegration.tokenExpiration
+      ? Math.max(
+          60,
+          Math.floor(
+            (getIntegration.tokenExpiration.getTime() - Date.now()) / 1000
+          )
+        )
+      : undefined;
+
     const getIntegrationInformation = await provider.fetchPageInformation(
-      getIntegration.token,
+      sourceToken,
       data
     );
+
+    if (
+      !getIntegrationInformation?.id ||
+      !getIntegrationInformation?.access_token
+    ) {
+      throw new HttpException(
+        'The selected Page or profile could not be verified',
+        HttpStatus.BAD_REQUEST
+      );
+    }
 
     await this.checkForDeletedOnceAndUpdate(
       org,
@@ -628,7 +700,10 @@ export class IntegrationService {
         organizationId: org,
         name: getIntegrationInformation.name,
         inBetweenSteps: false,
-        token: getIntegrationInformation.access_token,
+        token: encryptMetaProviderToken(
+          providerIdentifier,
+          getIntegrationInformation.access_token
+        ),
         profile: getIntegrationInformation.username,
       },
       getIntegration
@@ -638,7 +713,80 @@ export class IntegrationService {
       throw new HttpException('Invalid request', HttpStatus.BAD_REQUEST);
     }
 
-    return { success: true };
+    // upstream's updateIntegration only returns the id; the DesignerPRO
+    // connect result needs the stored channel (name, picture, profile, ids)
+    const selectedIntegration =
+      await this._integrationRepository.getIntegrationById(org, saved.id);
+    if (!selectedIntegration) {
+      throw new HttpException('Invalid request', HttpStatus.BAD_REQUEST);
+    }
+
+    const integrations = [selectedIntegration];
+    const metaPageId = isFacebook
+      ? String(data.page)
+      : isInstagram
+      ? String(data.pageId)
+      : undefined;
+
+    // Facebook Pages and professional Instagram accounts are two publishing
+    // targets backed by the same Meta authorization. Once the user selects
+    // either side, create/update the linked side automatically when present.
+    if (metaPageId && (isFacebook || isInstagram)) {
+      const pairedIdentifier = isFacebook ? 'instagram' : 'facebook';
+      const pairedProvider: any =
+        this._integrationManager.getSocialIntegration(pairedIdentifier);
+      let pairedInformation: any = null;
+
+      if (isFacebook && pairedProvider?.pages) {
+        const linkedAccounts = await pairedProvider.pages(sourceToken);
+        const linkedAccount = linkedAccounts.find(
+          (account: any) => String(account.pageId) === metaPageId
+        );
+        if (linkedAccount) {
+          pairedInformation = await pairedProvider.fetchPageInformation(
+            sourceToken,
+            {
+              id: String(linkedAccount.id),
+              pageId: metaPageId,
+            }
+          );
+        }
+      } else if (isInstagram && pairedProvider?.fetchPageInformation) {
+        pairedInformation = await pairedProvider.fetchPageInformation(
+          sourceToken,
+          { page: metaPageId }
+        );
+      }
+
+      if (pairedInformation?.id && pairedInformation?.access_token) {
+        await this.checkForDeletedOnceAndUpdate(
+          org,
+          String(pairedInformation.id)
+        );
+        const pairedIntegration = await this.createOrUpdateIntegration(
+          undefined,
+          false,
+          org,
+          pairedInformation.name,
+          pairedInformation.picture,
+          'social',
+          String(pairedInformation.id),
+          pairedIdentifier,
+          pairedInformation.access_token,
+          sourceUserToken,
+          expiresIn,
+          pairedInformation.username,
+          false,
+          undefined,
+          undefined,
+          undefined,
+          rootInternalId
+        );
+        integrations.push(pairedIntegration);
+      }
+    }
+
+    return { success: true, integrations, metaPageId };
   }
 
   // Connect links (public API): the link opens a Postiz page that explains what

@@ -32,6 +32,7 @@ import {
 } from '@gitroom/nestjs-libraries/integrations/automation.decorator';
 import { automationWebhooksEnabled } from '@gitroom/helpers/utils/automations.enabled';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
+import { decryptMetaProviderToken } from '@gitroom/nestjs-libraries/integrations/social/meta.token';
 import { DashboardFunction } from '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator';
 
 export const META_GRAPH_API_VERSION = 'v25.0';
@@ -73,13 +74,17 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
   noRefreshBeforeCall = true;
   // Page insights keep two years and allow 90 days per since/until request
   analyticsPreviousPeriod = true;
+  // DesignerPRO: only the permissions approved in Meta App Review. One
+  // authorization connects the selected Page and its linked professional
+  // Instagram account (no business_management / read_insights).
   scopes = [
     'pages_show_list',
-    'business_management',
+    'pages_read_engagement',
     'pages_manage_posts',
     'pages_manage_engagement',
-    'pages_read_engagement',
-    'read_insights',
+    'instagram_basic',
+    'instagram_content_publish',
+    'instagram_manage_comments',
   ];
   // automations: page webhooks and private replies to comments
   optionalScopes = ['pages_manage_metadata', 'pages_messaging'];
@@ -330,13 +335,33 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
   }
 
   async refreshToken(refresh_token: string): Promise<AuthTokenDetails> {
+    // DesignerPRO addition: renew the long-lived user token
+    refresh_token = decryptMetaProviderToken(refresh_token);
+    const response = await (
+      await fetch(
+        `https://graph.facebook.com/${META_GRAPH_API_VERSION}/oauth/access_token` +
+          `?grant_type=fb_exchange_token` +
+          `&client_id=${process.env.FACEBOOK_APP_ID}` +
+          `&client_secret=${process.env.FACEBOOK_APP_SECRET}` +
+          `&fb_exchange_token=${encodeURIComponent(refresh_token)}`
+      )
+    ).json();
+    if (!response.access_token) {
+      throw new Error('Could not refresh Facebook access token');
+    }
+
+    const profile = await (
+      await fetch(
+        `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me?fields=id,name,picture&access_token=${response.access_token}`
+      )
+    ).json();
     return {
-      refreshToken: '',
-      expiresIn: 0,
-      accessToken: '',
-      id: '',
-      name: '',
-      picture: '',
+      refreshToken: response.access_token,
+      expiresIn: response.expires_in ?? 60 * 24 * 60 * 60,
+      accessToken: response.access_token,
+      id: String(profile.id ?? ''),
+      name: profile.name ?? '',
+      picture: profile.picture?.data?.url ?? '',
       username: '',
     };
   }
@@ -438,6 +463,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
 
   @DashboardFunction()
   async pages(accessToken: string) {
+    accessToken = decryptMetaProviderToken(accessToken);
     const seenIds = new Set<string>();
     const allPages: any[] = [];
 
@@ -462,40 +488,6 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/accounts?fields=id,username,name,access_token,picture.type(large)&limit=100&access_token=${accessToken}`
     );
 
-    // Also fetch pages via Business Manager API to discover pages
-    // not selected during the OAuth page selection step
-    try {
-      let bizUrl:
-        | string
-        | undefined = `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/businesses?access_token=${accessToken}`;
-
-      while (bizUrl) {
-        const bizResponse = await (await fetch(bizUrl)).json();
-        if (bizResponse.data) {
-          for (const business of bizResponse.data) {
-            try {
-              await fetchPaginated(
-                `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${business.id}/owned_pages?fields=id,username,name,access_token,picture.type(large)&limit=100&access_token=${accessToken}`
-              );
-            } catch {
-              // Continue with other businesses
-            }
-
-            try {
-              await fetchPaginated(
-                `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${business.id}/client_pages?fields=id,username,name,access_token,picture.type(large)&limit=100&access_token=${accessToken}`
-              );
-            } catch {
-              // Continue with other businesses
-            }
-          }
-        }
-        bizUrl = bizResponse.paging?.next;
-      }
-    } catch {
-      // Business Manager API not available for all users
-    }
-
     // Pages listed without an access_token were never granted to the app in
     // the Facebook dialog, so no page token can be issued for them
     return allPages.map((p: any) => ({
@@ -505,6 +497,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
   }
 
   async fetchPageInformation(accessToken: string, data: { page: string }) {
+    accessToken = decryptMetaProviderToken(accessToken);
     const pageId = data.page;
     const fields = 'id,username,name,access_token,picture.type(large)';
     let foundWithoutToken = false;
@@ -541,41 +534,6 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/accounts?fields=${fields}&limit=100&access_token=${accessToken}`
     );
     if (fromAccounts) return fromAccounts;
-
-    // 2. Check Business Manager owned_pages and client_pages
-    try {
-      let bizUrl:
-        | string
-        | undefined = `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/businesses?access_token=${accessToken}`;
-
-      while (bizUrl) {
-        const bizResponse = await (await fetch(bizUrl)).json();
-        if (bizResponse.data) {
-          for (const business of bizResponse.data) {
-            try {
-              const fromOwned = await searchPaginated(
-                `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${business.id}/owned_pages?fields=${fields}&limit=100&access_token=${accessToken}`
-              );
-              if (fromOwned) return fromOwned;
-            } catch {
-              // Continue with other businesses
-            }
-
-            try {
-              const fromClient = await searchPaginated(
-                `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${business.id}/client_pages?fields=${fields}&limit=100&access_token=${accessToken}`
-              );
-              if (fromClient) return fromClient;
-            } catch {
-              // Continue with other businesses
-            }
-          }
-        }
-        bizUrl = bizResponse.paging?.next;
-      }
-    } catch {
-      // Business Manager API not available for all users
-    }
 
     if (foundWithoutToken) {
       throw new Error(

@@ -37,6 +37,10 @@ export interface DisabledItemMessage {
   tooltip: EmptyStateMessage;
 }
 
+export interface GuidanceLink extends EmptyStateMessage {
+  href: string;
+}
+
 export interface ContinueProviderConfig<TItem, TSelection> {
   endpoint: string;
   swrKey: string;
@@ -46,6 +50,8 @@ export interface ContinueProviderConfig<TItem, TSelection> {
   // Returns why an item can't be selected (rendered muted with a caption
   // and an info tooltip), or undefined when it is selectable
   getDisabledMessage?: (item: TItem) => DisabledItemMessage | undefined;
+  guidanceMessages?: EmptyStateMessage[];
+  guidanceLinks?: GuidanceLink[];
   getSelectionValue: (item: TItem) => TSelection;
   transformSaveData: (selection: TSelection) => any;
   renderItem: (item: TItem, isSelected: boolean) => ReactNode;
@@ -63,6 +69,8 @@ export function withContinueProvider<TItem, TSelection>(
     titleDefault,
     emptyStateMessages,
     getDisabledMessage,
+    guidanceMessages,
+    guidanceLinks,
     getSelectionValue,
     transformSaveData,
     renderItem,
@@ -122,33 +130,62 @@ export function withContinueProvider<TItem, TSelection>(
       [filteredData]
     );
 
+    const guidance = guidanceMessages?.length ? (
+      <div className="rounded-[10px] border border-[#473d22] bg-[#282313] px-[14px] py-[12px] text-[13px] leading-[20px] text-[#f2d88b]">
+        <div className="space-y-[8px]">
+          {guidanceMessages.map((message) => (
+            <p key={message.key}>{t(message.key, message.text)}</p>
+          ))}
+        </div>
+        {!!guidanceLinks?.length && (
+          <div className="mt-[12px] flex flex-wrap gap-[8px]">
+            {guidanceLinks.map((link) => (
+              <a
+                key={link.key}
+                href={link.href}
+                target="_blank"
+                rel="noreferrer"
+                className="rounded-[7px] border border-[#766426] bg-[#362f19] px-[10px] py-[6px] font-medium text-[#ffe59a] hover:bg-[#443a1c]"
+              >
+                {t(link.key, link.text)} ↗
+              </a>
+            ))}
+          </div>
+        )}
+      </div>
+    ) : null;
+
     if (!isLoading && !resolvedData?.length) {
       return (
-        <div className="text-center flex flex-col justify-center items-center text-[18px] leading-[26px] h-[300px]">
-          {emptyStateMessages.map((msg, index) => (
-            <span key={msg.key}>
-              {t(msg.key, msg.text)}
-              {index < emptyStateMessages.length - 1 && (
-                <>
-                  <br />
-                  <br />
-                </>
-              )}
-            </span>
-          ))}
-          {!!onBack && (
-            <div className="mt-[24px]">
-              <Button type="button" onClick={onBack}>
-                {t('back_to_postiz', 'Back to Postiz')}
-              </Button>
-            </div>
-          )}
+        <div className="flex flex-col gap-[20px]">
+          {guidance}
+          <div className="text-center flex flex-col justify-center items-center text-[16px] leading-[24px] min-h-[180px]">
+            {emptyStateMessages.map((msg, index) => (
+              <span key={msg.key}>
+                {t(msg.key, msg.text)}
+                {index < emptyStateMessages.length - 1 && (
+                  <>
+                    <br />
+                    <br />
+                  </>
+                )}
+              </span>
+            ))}
+            {!!onBack && (
+              <div className="mt-[24px]">
+                <Button type="button" onClick={onBack}>
+                  {t('back_to_postiz', 'Back to Postiz')}
+                </Button>
+              </div>
+            )}
+          </div>
         </div>
       );
     }
 
     return (
       <div className="flex flex-col gap-[20px]">
+        {guidance}
         <div>{t(titleKey, titleDefault)}</div>
         <div className="grid grid-cols-3 justify-items-center select-none cursor-pointer gap-[10px]">
           {filteredData.map((item) => {

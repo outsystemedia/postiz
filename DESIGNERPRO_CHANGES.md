@@ -1,7 +1,9 @@
 # DesignerPRO modifications to Postiz
 
 This is a fork of [gitroomhq/postiz-app](https://github.com/gitroomhq/postiz-app),
-maintained by DesignerPRO, based on upstream tag **v2.21.10**. It is licensed
+maintained by DesignerPRO, based on upstream tag **v2.26.1** (rebased from
+v2.21.10 on 2026-12-05) plus upstream commit `88505327` (LinkedIn API
+version 202611). It is licensed
 under the same **GNU Affero General Public License v3.0** as upstream — see
 `LICENSE`, unmodified.
 
@@ -46,10 +48,8 @@ All changes below are also individually marked at the top of each file with a
 | `package.json` | **Modified.** Added a `test:designerpro-fork` script pointing at the config above. No existing scripts changed. | 2026-07-15 |
 | `apps/frontend/src/app/source/route.ts` | **New file.** A `/source` route on the running service that redirects to this repository, per AGPL-3.0 §13. | 2026-07-16 |
 | `apps/frontend/src/proxy.ts` | **Modified.** Added `/source` to the list of paths exempt from the auth-gate. Without this, the existing broad matcher redirected every unauthenticated request — including this one — to `/auth` before it ever reached the route above, defeating the point of offering it to network users who aren't logged in. No other behavior changed. | 2026-07-17 |
-| `libraries/helpers/src/utils/sanitize.post.content.ts` | **Modified.** Allows safe `img`, `src` and `alt` markup so the public API preserves managed inline article images while DOMPurify continues to remove unsafe markup and URLs. | 2026-08-24 |
-| `libraries/helpers/src/utils/sanitize.post.content.designerpro.spec.ts` | **New file.** Regression tests for safe inline-image sanitization. | 2026-08-24 |
-| `libraries/helpers/src/utils/strip.html.validation.ts` | **Modified.** Preserves managed inline images through the publication worker for HTML providers, retaining only safe `src` and `alt` attributes. | 2026-08-24 |
-| `libraries/helpers/src/utils/strip.html.validation.designerpro.spec.ts` | **New file.** Regression test for safe inline-image preservation by the worker formatter. | 2026-08-24 |
+| `libraries/helpers/src/utils/sanitize.post.content.designerpro.spec.ts` | **New file.** Regression tests for safe inline-image sanitization (the sanitizer itself is unmodified upstream code since v2.26). | 2026-08-24, 2026-12-05 |
+| `libraries/helpers/src/utils/strip.html.validation.designerpro.spec.ts` | **New file.** Regression test for safe inline-image preservation by the worker formatter (upstream's own `inlineImages` path since v2.26). | 2026-08-24, 2026-12-05 |
 | `libraries/nestjs-libraries/src/integrations/social/wordpress.provider.ts` | **Modified.** Imports managed inline article images into the WordPress Media Library and rewrites only their HTML `src` URLs before publishing; keeps the explicitly selected cover as the featured image. | 2026-08-24 |
 | `libraries/nestjs-libraries/src/integrations/social/wordpress.provider.designerpro.spec.ts` | **Modified.** Regression test covering WordPress upload and in-place rewrite of multiple inline images. | 2026-08-24 |
 | `apps/backend/src/public-api/routes/v1/public.integrations.controller.ts` | **Modified.** Adds an authenticated capability handshake so DesignerPRO can reject inline-WordPress publication while an older worker is still deployed. | 2026-08-24 |
@@ -60,6 +60,16 @@ All changes below are also individually marked at the top of each file with a
 | `var/docker/trace-runtime.mjs` | **New file.** Traces the compiled backend and orchestrator dependency closure, retains Prisma's dynamically loaded client/engines, and assembles the minimal Docker runtime filesystem. | 2026-08-24 |
 | `var/docker/runtime-processes.config.cjs` | **New file.** Starts backend, orchestrator and the Next standalone server directly under PM2; the `.config.cjs` suffix is required for PM2 7 to load it as an ecosystem declaration. | 2026-08-24 |
 | `var/docker/start-runtime.sh` | **New file.** Runs the existing Prisma schema push using the traced CLI, then launches the runtime PM2 declaration without requiring pnpm. | 2026-08-24 |
+
+## Rebase onto v2.26.1 (2026-12-05)
+
+| File | Change | Date |
+|---|---|---|
+| `libraries/nestjs-libraries/src/services/encryption.service.ts` | **Modified.** `decryptFields` also unwraps the fork's `secret:v1:` layer on Facebook, Instagram and Threads rows, so upstream code paths added after v2.21.10 receive plain tokens. | 2026-12-05 |
+| `libraries/nestjs-libraries/src/integrations/social/meta.token.ts` | **Modified.** Adds `unwrapMetaProviderTokens`, used by the above. | 2026-12-05 |
+| `libraries/nestjs-libraries/src/integrations/social/wordpress.provider.ts` | **Modified.** Opts into upstream's `inlineImages()`, sends a Postiz User-Agent, uses secure random state ids and the configurable SSRF dispatcher. | 2026-12-05 |
+| `libraries/nestjs-libraries/src/integrations/social/{facebook,instagram,instagram.standalone,threads}.provider.ts` | **Modified.** DesignerPRO Meta behaviour re-applied on top of upstream's rewritten providers (approved scopes, no Business Manager page discovery, token renewal, Threads reply_control/topic_tag through the pending publish flow). | 2026-12-05 |
+| `test/designerpro-jest/*` | **New files.** Jest-only stubs for ESM-only packages (`file-type`, `isomorphic-dompurify`'s jsdom). | 2026-12-05 |
 
 ## What is unchanged
 

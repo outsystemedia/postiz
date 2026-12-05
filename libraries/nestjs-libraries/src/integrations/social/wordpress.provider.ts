@@ -8,13 +8,13 @@ import {
 import { SocialAbstract } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
-import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
+import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id';
 import { WordpressDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/wordpress.dto';
 import slugify from 'slugify';
 import { Tool } from '@gitroom/nestjs-libraries/integrations/tool.decorator';
 import { AuthService } from '@gitroom/helpers/auth/auth.service';
 import { isSafePublicHttpsUrl } from '@gitroom/nestjs-libraries/dtos/webhooks/webhook.url.validator';
-import { ssrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
+import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 
 type WordpressCredentials = {
   domain: string;
@@ -26,6 +26,8 @@ type WordpressPostType = { id: string; name: string };
 type WordpressMediaUpload = { id: number; sourceUrl: string };
 const WORDPRESS_POST_TYPE_RE = /^[a-zA-Z0-9_-]{1,100}$/;
 const WORDPRESS_REQUEST_TIMEOUT_MS = 30_000;
+// Some hosts and security plugins reject requests without a User-Agent
+const WORDPRESS_USER_AGENT = 'Postiz/1.0 (+https://postiz.com)';
 
 export class WordpressProvider
   extends SocialAbstract
@@ -43,11 +45,17 @@ export class WordpressProvider
     return 100000;
   }
 
+  // Upstream (v2.26+) only keeps <img> in the worker's HTML when the provider
+  // opts in; the article body images are uploaded to the Media Library in post()
+  inlineImages() {
+    return true;
+  }
+
   async generateAuthUrl() {
-    const state = makeId(6);
+    const state = makeSecureId(6);
     return {
       url: state,
-      codeVerifier: makeId(10),
+      codeVerifier: makeSecureId(10),
       state,
     };
   }
@@ -136,9 +144,10 @@ export class WordpressProvider
         redirect: 'error',
         signal: AbortSignal.timeout(WORDPRESS_REQUEST_TIMEOUT_MS),
         // @ts-ignore — undici option, not in lib.dom fetch types
-        dispatcher: ssrfSafeDispatcher,
+        dispatcher: getSsrfSafeDispatcher(),
         headers: {
           Authorization: `Basic ${auth}`,
+          'User-Agent': WORDPRESS_USER_AGENT,
         },
       });
       if (!response.ok) {
@@ -363,11 +372,15 @@ export class WordpressProvider
   private wordpressFetch(url: string, options: RequestInit = {}) {
     return this.fetch(url, {
       ...options,
+      headers: {
+        'User-Agent': WORDPRESS_USER_AGENT,
+        ...((options.headers as Record<string, string>) || {}),
+      },
       redirect: 'error',
       signal:
         options.signal ?? AbortSignal.timeout(WORDPRESS_REQUEST_TIMEOUT_MS),
       // @ts-ignore — undici option, not in lib.dom fetch types
-      dispatcher: ssrfSafeDispatcher,
+      dispatcher: getSsrfSafeDispatcher(),
     });
   }
 

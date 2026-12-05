@@ -8,6 +8,8 @@ import { IntegrationRepository } from './integration.repository';
 function buildRepository() {
   const integrationModel = {
     upsert: jest.fn(),
+    // upstream v2.26 reads the previous row before an authentication upsert
+    findUnique: jest.fn().mockResolvedValue(null),
     update: jest.fn(),
     updateMany: jest.fn(),
     findMany: jest.fn(),
@@ -32,7 +34,12 @@ function buildRepository() {
     unused, // _plugs
     unused, // _exisingPlugData
     customers, // _customers
-    unused // _mentions
+    unused, // _mentions
+    // upstream v2.26 at-rest encryption; pass-through as with no provider set
+    {
+      encrypt: async (value: string) => value,
+      decryptFields: async (row: unknown) => row,
+    } as any // _encryptionService
   );
 
   return { repository, customerModel, integrationModel, postModel };
@@ -141,6 +148,7 @@ describe('IntegrationRepository — credential and Meta deletion', () => {
     await repository.deleteChannel('org_1', 'int_1');
 
     expect(integrationModel.update).toHaveBeenCalledWith({
+      select: { id: true },
       where: { id: 'int_1', organizationId: 'org_1' },
       data: {
         deletedAt: now,

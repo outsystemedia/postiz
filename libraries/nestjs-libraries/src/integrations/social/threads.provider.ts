@@ -195,7 +195,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
 
   async generateAuthUrl() {
     const { appId } = this.appCredentials();
-    const state = makeSecureId(24);
+    const state = makeSecureId(32);
     return {
       url:
         'https://www.threads.net/oauth/authorize' +
@@ -204,7 +204,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         `&state=${state}` +
         '&response_type=code' +
         `&scope=${encodeURIComponent(this.scopes.join(','))}`,
-      codeVerifier: makeSecureId(32),
+      codeVerifier: makeSecureId(43),
       state,
     };
   }

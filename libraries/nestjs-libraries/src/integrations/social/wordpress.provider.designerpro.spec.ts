@@ -121,6 +121,7 @@ describe('WordpressProvider — DesignerPRO security additions', () => {
         signal: expect.any(AbortSignal),
         dispatcher: expect.anything(),
         headers: {
+          'User-Agent': 'Postiz/1.0 (+https://postiz.com)',
           Authorization: `Basic ${Buffer.from(
             'editor:application-password'
           ).toString('base64')}`,

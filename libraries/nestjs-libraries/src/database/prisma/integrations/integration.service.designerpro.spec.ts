@@ -15,11 +15,12 @@ function buildService(primary: any, providers: ProviderMap) {
   const repository = {
     getIntegrationById: jest.fn().mockResolvedValue(primary),
     checkForDeletedOnceAndUpdate: jest.fn().mockResolvedValue(undefined),
-    updateIntegration: jest.fn().mockImplementation(async (_id, data) => ({
-      id: `int_${data.providerIdentifier ?? primary.providerIdentifier}`,
-      providerIdentifier: primary.providerIdentifier,
-      ...data,
-    })),
+    // upstream v2.26: the selected account is not yet another provider's channel
+    getIntegrationByInternalId: jest.fn().mockResolvedValue(null),
+    // upstream v2.26: updateIntegration only returns the id of the saved row
+    updateIntegration: jest
+      .fn()
+      .mockImplementation(async (id: string) => ({ id })),
     createOrUpdateIntegration: jest
       .fn()
       .mockImplementation(async (...args) => ({
@@ -141,7 +142,8 @@ describe('IntegrationService — linked Meta assets', () => {
       undefined,
       undefined,
       undefined,
-      'meta-user'
+      'meta-user',
+      undefined // upstream v2.26 expectedRootInternalId: a connect, not a renewal
     );
     expect(result.metaPageId).toBe('page_123');
     expect(result.integrations.map((item) => item.providerIdentifier)).toEqual([

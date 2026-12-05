@@ -162,7 +162,7 @@ export class InstagramStandaloneProvider
 
   async generateAuthUrl() {
     const { appId } = this.appCredentials();
-    const state = makeSecureId(24);
+    const state = makeSecureId(32);
     return {
       url:
         // DesignerPRO: enable_fb_login=1 lets people sign in with the
@@ -174,7 +174,7 @@ export class InstagramStandaloneProvider
         )}&response_type=code&scope=${encodeURIComponent(
           requestedScopes(this).join(',')
         )}` + `&state=${state}`,
-      codeVerifier: makeSecureId(32),
+      codeVerifier: makeSecureId(43),
       state,
     };
   }

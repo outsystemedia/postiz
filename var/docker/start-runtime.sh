@@ -4,7 +4,9 @@
 # or the original workspace's full dependency tree.
 set -eu
 
-node /app/node_modules/prisma/build/index.js db push --accept-data-loss \
+# No --accept-data-loss (upstream dropped it too): a schema change that would
+# drop data stops the start instead of silently applying it.
+node /app/node_modules/prisma/build/index.js db push \
   --schema /app/libraries/nestjs-libraries/src/database/prisma/schema.prisma
 
 # PM2 7 recognizes ecosystem declarations by the `.config.cjs` suffix.

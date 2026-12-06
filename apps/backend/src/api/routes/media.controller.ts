@@ -1,8 +1,10 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
   Get,
+  HttpException,
   Param,
   Post,
   Query,
@@ -10,7 +12,6 @@ import {
   Res,
   UploadedFile,
   UseInterceptors,
-  UsePipes,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { GetOrgFromRequest } from '@gitroom/nestjs-libraries/user/org.from.request';
@@ -19,7 +20,7 @@ import { MediaService } from '@gitroom/nestjs-libraries/database/prisma/media/me
 import { ApiTags } from '@nestjs/swagger';
 import handleR2Upload from '@gitroom/nestjs-libraries/upload/r2.uploader';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { CustomFileValidationPipe } from '@gitroom/nestjs-libraries/upload/custom.upload.validation';
+import { streamUploadOptions } from '@gitroom/nestjs-libraries/upload/multer.stream.engine';
 import { SubscriptionService } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { UploadFactory } from '@gitroom/nestjs-libraries/upload/upload.factory';
 import { SaveMediaInformationDto } from '@gitroom/nestjs-libraries/dtos/media/save.media.information.dto';
@@ -61,11 +62,19 @@ export class MediaController {
       return false;
     }
 
-    return {
-      output:
-        'data:image/png;base64,' +
-        (await this._mediaService.generateImage(prompt, org, isPicturePrompt)),
-    };
+    try {
+      return {
+        output:
+          'data:image/png;base64,' +
+          (await this._mediaService.generateImage(prompt, org, isPicturePrompt)),
+      };
+    } catch (err) {
+      // the last credit went to a request that was running at the same moment
+      if (err instanceof HttpException && err.getStatus() === 402) {
+        return false;
+      }
+      throw err;
+    }
   }
 
   @Post('/generate-image-with-prompt')
@@ -85,19 +94,19 @@ export class MediaController {
   }
 
   @Post('/upload-server')
-  @UseInterceptors(FileInterceptor('file'))
-  @UsePipes(new CustomFileValidationPipe())
+  @UseInterceptors(FileInterceptor('file', streamUploadOptions()))
   async uploadServer(
     @GetOrgFromRequest() org: Organization,
     @UploadedFile() file: Express.Multer.File
   ) {
-    const originalName = file?.originalname || '';
-    const uploadedFile = await this.storage.uploadFile(file);
+    if (!file) {
+      throw new BadRequestException('No file provided');
+    }
     return this._mediaService.saveFile(
       org.id,
-      uploadedFile.originalname,
-      uploadedFile.path,
-      originalName
+      file.filename,
+      file.path,
+      file.originalname
     );
   }
 
@@ -111,6 +120,19 @@ export class MediaController {
     if (!name) {
       return false;
     }
+
+    // the uploader only sends the bare object name the bucket upload returned,
+    // anything else would make the stored path point outside the bucket
+    if (
+      !process.env.CLOUDFLARE_BUCKET_URL ||
+      typeof name !== 'string' ||
+      /[\\/]/.test(name) ||
+      name === '.' ||
+      name === '..'
+    ) {
+      throw new BadRequestException('Invalid file name');
+    }
+
     return this._mediaService.saveFile(
       org.id,
       name,
@@ -128,26 +150,25 @@ export class MediaController {
   }
 
   @Post('/upload-simple')
-  @UseInterceptors(FileInterceptor('file'))
-  @UsePipes(new CustomFileValidationPipe())
+  @UseInterceptors(FileInterceptor('file', streamUploadOptions()))
   async uploadSimple(
     @GetOrgFromRequest() org: Organization,
     @UploadedFile('file') file: Express.Multer.File,
     @Body('preventSave') preventSave: string = 'false'
   ) {
-    const originalName = file.originalname;
-    const getFile = await this.storage.uploadFile(file);
+    if (!file) {
+      throw new BadRequestException('No file provided');
+    }
 
     if (preventSave === 'true') {
-      const { path } = getFile;
-      return { path };
+      return { path: file.path };
     }
 
     return this._mediaService.saveFile(
       org.id,
-      getFile.originalname,
-      getFile.path,
-      originalName
+      file.filename,
+      file.path,
+      file.originalname
     );
   }
 
@@ -159,7 +180,8 @@ export class MediaController {
     @Param('endpoint') endpoint: string
   ) {
     const upload = await handleR2Upload(endpoint, req, res);
-    if (endpoint !== 'complete-multipart-upload') {
+    // a rejected or failed completion has already answered with its own status
+    if (endpoint !== 'complete-multipart-upload' || res.headersSent) {
       return upload;
     }
 
@@ -167,7 +189,7 @@ export class MediaController {
     const name = upload.Location.split('/').pop();
     const originalName = req.body?.file?.name;
 
-    const saveFile = await this._mediaService.saveFile(
+    const saveFile = await this._mediaService.saveUploadedFile(
       org.id,
       name,
       // @ts-ignore
@@ -176,6 +198,14 @@ export class MediaController {
     );
 
     res.status(200).json({ ...upload, saved: saveFile });
+  }
+
+  @Get('/:id/status')
+  getMediaStatus(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string
+  ) {
+    return this._mediaService.getMediaStatus(org.id, id);
   }
 
   @Get('/')

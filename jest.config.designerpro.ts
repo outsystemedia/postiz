@@ -28,6 +28,10 @@ const config: Config = {
     '<rootDir>/libraries/helpers/src/utils/valid.url.path.designerpro.spec.ts',
   ],
   moduleNameMapper: {
+    // ESM-only packages that Jest's CommonJS runtime cannot load
+    '^file-type$': '<rootDir>/test/designerpro-jest/file-type.stub.ts',
+    '^isomorphic-dompurify$':
+      '<rootDir>/test/designerpro-jest/isomorphic-dompurify.shim.ts',
     '^@gitroom/backend/(.*)$': '<rootDir>/apps/backend/src/$1',
     '^@gitroom/orchestrator/(.*)$': '<rootDir>/apps/orchestrator/src/$1',
     '^@gitroom/nestjs-libraries/(.*)$':

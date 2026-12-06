@@ -5,6 +5,7 @@ import {
   IsIn,
   IsInt,
   IsObject,
+  Matches,
   IsOptional,
   IsString,
   MaxLength,
@@ -27,6 +28,9 @@ export class WordpressDto {
 
   @IsString()
   @IsDefined()
+  @Matches(/^[\w-]+$/, {
+    message: 'Post type must be one of the post types of the connected site',
+  })
   type: string;
 
   @IsOptional()

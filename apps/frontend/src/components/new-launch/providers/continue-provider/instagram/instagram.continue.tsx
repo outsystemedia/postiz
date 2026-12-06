@@ -7,6 +7,7 @@ interface InstagramItem {
   pageId: string;
   username: string;
   name: string;
+  disabledReason?: 'not_granted';
   picture: {
     data: {
       url: string;
@@ -63,6 +64,19 @@ export const InstagramContinue = withContinueProvider<
       text: 'Correct the access in Meta, close this window, and start the connection again.',
     },
   ],
+  getDisabledMessage: (item) =>
+    item.disabledReason === 'not_granted'
+      ? {
+          caption: {
+            key: 'not_selectable_page_not_granted_to_postiz',
+            text: 'Not selectable: page not granted to Postiz',
+          },
+          tooltip: {
+            key: 'you_did_not_grant_postiz_access_to_this_page',
+            text: 'You did not grant Postiz access to this Page in the Facebook dialog.\nReconnect the channel, click Edit settings on the Facebook screen, choose to opt in to current Pages only, and tick this Page together with your other connected Pages.',
+          },
+        }
+      : undefined,
   getItemId: (item) => item.id,
   getSelectionValue: (item) => ({ id: item.id, pageId: item.pageId }),
   transformSaveData: (selection) => selection,

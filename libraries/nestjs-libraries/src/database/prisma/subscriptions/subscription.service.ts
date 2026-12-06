@@ -6,6 +6,11 @@ import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/o
 import { Organization } from '@prisma/client';
 import dayjs from 'dayjs';
 import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
+import {
+  AuthorizationActions,
+  Sections,
+  SubscriptionException,
+} from '@gitroom/backend/services/auth/permissions/permission.exception.class';
 
 @Injectable()
 export class SubscriptionService {
@@ -21,26 +26,89 @@ export class SubscriptionService {
     );
   }
 
-  useCredit<T>(
+  async useCredit<T>(
     organization: Organization,
     type = 'ai_images',
-    func: () => Promise<T>
+    func: () => Promise<T>,
+    enforce = true
   ): Promise<T> {
-    return this._subscriptionRepository.useCredit(organization, type, func);
+    const limit = enforce
+      ? await this.creditsLimit(organization, type)
+      : undefined;
+
+    const credit =
+      enforce && !limit
+        ? null
+        : await this._subscriptionRepository.reserveCredit(
+            organization.id,
+            type,
+            limit || undefined
+          );
+
+    if (!credit) {
+      throw new SubscriptionException({
+        action: AuthorizationActions.Create,
+        section:
+          type === 'ai_videos' ? Sections.VIDEOS_PER_MONTH : Sections.AI,
+      });
+    }
+
+    try {
+      return await func();
+    } catch (err) {
+      await this._subscriptionRepository.refundCredits(
+        organization.id,
+        credit.id
+      );
+      throw err;
+    }
   }
 
   getCode(code: string) {
     return this._subscriptionRepository.getCode(code);
   }
 
-  async deleteSubscription(customerId: string) {
+  // Customer-keyed flows must never touch a subscription owned by another provider
+  private async isManagedBy(customerId: string, provider: string) {
+    const current =
+      await this._subscriptionRepository.getSubscriptionByCustomerId(
+        customerId
+      );
+    return !current || current.provider === provider;
+  }
+
+  async deleteSubscription(customerId: string, provider: string) {
+    if (!(await this.isManagedBy(customerId, provider))) {
+      return { count: 0 };
+    }
     await this.modifySubscription(
       customerId,
       pricing.FREE.channel || 0,
       'FREE'
     );
     return this._subscriptionRepository.deleteSubscriptionByCustomerId(
-      customerId
+      customerId,
+      provider
+    );
+  }
+
+  // Store-managed subscriptions (RevenueCat etc.) have no Stripe customer, they are keyed by org
+  async deleteSubscriptionByOrgId(organizationId: string, provider: string) {
+    const current = await this._subscriptionRepository.getSubscriptionByOrgId(
+      organizationId
+    );
+    if (!current || current.provider !== provider || current.isLifetime) {
+      return false;
+    }
+
+    await this.modifySubscriptionByOrg(
+      organizationId,
+      pricing.FREE.channel || 0,
+      'FREE'
+    );
+    return this._subscriptionRepository.deleteSubscriptionByOrgId(
+      organizationId,
+      provider
     );
   }
 
@@ -48,6 +116,13 @@ export class SubscriptionService {
     return this._subscriptionRepository.updateCustomerId(
       organizationId,
       customerId
+    );
+  }
+
+  updateCancelAt(organizationId: string, cancelAt: number | null) {
+    return this._subscriptionRepository.updateCancelAt(
+      organizationId,
+      cancelAt
     );
   }
 
@@ -75,15 +150,36 @@ export class SubscriptionService {
     const from = pricing[getCurrentSubscription?.subscriptionTier || 'FREE'];
     const to = pricing[billing];
 
-    const currentTotalChannels = (
-      await this._integrationService.getIntegrationsList(organizationId)
-    ).filter((f) => !f.disabled);
+    const allChannels = await this._integrationService.getIntegrationsList(
+      organizationId
+    );
+    const currentTotalChannels = allChannels.filter((f) => !f.disabled);
 
     if (currentTotalChannels.length > totalChannels) {
       await this._integrationService.disableIntegrations(
         organizationId,
         currentTotalChannels.length - totalChannels
       );
+    }
+
+    // channels are auto-disabled when a subscription lapses; once the new plan
+    // can hold all of them and the limit grew, enable everything back (partial
+    // enabling or same-plan updates would risk enabling channels the user
+    // disabled on purpose)
+    if (
+      billing !== 'FREE' &&
+      currentTotalChannels.length < allChannels.length &&
+      allChannels.length <= totalChannels &&
+      totalChannels > (getCurrentSubscription?.totalChannels || 0)
+    ) {
+      try {
+        await this._integrationService.enableAllIntegrations(organizationId);
+      } catch (err) {
+        console.error(
+          'Error enabling channels after subscription change:',
+          err
+        );
+      }
     }
 
     if (from.team_members && !to.team_members) {
@@ -136,17 +232,38 @@ export class SubscriptionService {
     const from = pricing[getCurrentSubscription?.subscriptionTier || 'FREE'];
     const to = pricing[billing];
 
-    const currentTotalChannels = (
-      await this._integrationService.getIntegrationsList(
-        getOrgByCustomerId?.id!
-      )
-    ).filter((f) => !f.disabled);
+    const allChannels = await this._integrationService.getIntegrationsList(
+      getOrgByCustomerId?.id!
+    );
+    const currentTotalChannels = allChannels.filter((f) => !f.disabled);
 
     if (currentTotalChannels.length > totalChannels) {
       await this._integrationService.disableIntegrations(
         getOrgByCustomerId?.id!,
         currentTotalChannels.length - totalChannels
       );
+    }
+
+    // channels are auto-disabled when a subscription lapses; once the new plan
+    // can hold all of them and the limit grew, enable everything back (partial
+    // enabling or same-plan updates would risk enabling channels the user
+    // disabled on purpose)
+    if (
+      billing !== 'FREE' &&
+      currentTotalChannels.length < allChannels.length &&
+      allChannels.length <= totalChannels &&
+      totalChannels > (getCurrentSubscription?.totalChannels || 0)
+    ) {
+      try {
+        await this._integrationService.enableAllIntegrations(
+          getOrgByCustomerId?.id!
+        );
+      } catch (err) {
+        console.error(
+          'Error enabling channels after subscription change:',
+          err
+        );
+      }
     }
 
     if (from.team_members && !to.team_members) {
@@ -171,6 +288,7 @@ export class SubscriptionService {
   }
 
   async createOrUpdateSubscription(
+    provider: string,
     isTrailing: boolean,
     identifier: string,
     customerId: string,
@@ -182,6 +300,9 @@ export class SubscriptionService {
     org?: string
   ) {
     if (!code) {
+      if (!(await this.isManagedBy(customerId, provider))) {
+        return {};
+      }
       try {
         const load = await this.modifySubscription(
           customerId,
@@ -192,10 +313,12 @@ export class SubscriptionService {
           return {};
         }
       } catch (e) {
+        console.error('Error modifying subscription:', e);
         return {};
       }
     }
     return this._subscriptionRepository.createOrUpdateSubscription(
+      provider,
       isTrailing,
       identifier,
       customerId,
@@ -208,48 +331,216 @@ export class SubscriptionService {
     );
   }
 
+  async createOrUpdateSubscriptionByOrg(
+    isTrailing: boolean,
+    organizationId: string,
+    provider: string,
+    identifier: string,
+    totalChannels: number,
+    billing: 'STANDARD' | 'TEAM' | 'PRO' | 'ULTIMATE',
+    period: 'MONTHLY' | 'YEARLY',
+    cancelAt: number | null
+  ) {
+    const current = await this._subscriptionRepository.getSubscriptionByOrgId(
+      organizationId
+    );
+    if (current && (current.isLifetime || current.provider !== provider)) {
+      return {};
+    }
+
+    try {
+      const load = await this.modifySubscriptionByOrg(
+        organizationId,
+        totalChannels,
+        billing
+      );
+      if (!load) {
+        return {};
+      }
+    } catch (e) {
+      console.error('Error modifying subscription:', e);
+      return {};
+    }
+
+    return this._subscriptionRepository.createOrUpdateSubscription(
+      provider,
+      isTrailing,
+      identifier,
+      '',
+      totalChannels,
+      billing,
+      period,
+      cancelAt,
+      undefined,
+      { id: organizationId }
+    );
+  }
+
   getSubscriptionByIdentifier(identifier: string) {
     return this._subscriptionRepository.getSubscriptionByIdentifier(identifier);
+  }
+
+  // For work that is metered (minutes) and outlives a single call, so it can't
+  // be wrapped in useCredit: the caller picks the id, charging twice is one
+  // row, and the same id refunds it on failure
+  chargeCredits(
+    id: string,
+    organizationId: string,
+    type: string,
+    credits: number
+  ) {
+    return this._subscriptionRepository.chargeCredits(
+      id,
+      organizationId,
+      type,
+      credits
+    );
+  }
+
+  refundCredits(organizationId: string, id: string) {
+    return this._subscriptionRepository.refundCredits(organizationId, id);
   }
 
   async getSubscription(organizationId: string) {
     return this._subscriptionRepository.getSubscription(organizationId);
   }
 
-  async checkCredits(organization: Organization, checkType = 'ai_images') {
-    // @ts-ignore
-    const type = organization?.subscription?.subscriptionTier || 'FREE';
-
-    if (type === 'FREE') {
-      return { credits: 0 };
-    }
-
-    // @ts-ignore
-    let date = dayjs(organization.subscription.createdAt);
+  currentPeriodStart(subscriptionCreatedAt: Date) {
+    let date = dayjs(subscriptionCreatedAt);
     while (date.isBefore(dayjs())) {
       date = date.add(1, 'month');
     }
 
-    const checkFromMonth = date.subtract(1, 'month');
-    const imageGenerationCount =
-      checkType === 'ai_images'
-        ? pricing[type].image_generation_count
-        : pricing[type].generate_videos;
+    return date.subtract(1, 'month');
+  }
+
+  async resetCredits(organizationId: string, type: string) {
+    const subscription = await this._subscriptionRepository.getSubscription(
+      organizationId
+    );
+
+    if (!subscription) {
+      return null;
+    }
+
+    const { count } = await this._subscriptionRepository.deleteCreditsFrom(
+      organizationId,
+      this.currentPeriodStart(subscription.createdAt),
+      type
+    );
+
+    return { deleted: count };
+  }
+
+  async grantCredits(
+    organizationId: string,
+    credits: { ai_images: number; ai_videos: number; clipping_minutes?: number }
+  ) {
+    const subscription = await this._subscriptionRepository.getSubscription(
+      organizationId
+    );
+
+    if (!subscription) {
+      return null;
+    }
+
+    const grants = (['ai_images', 'ai_videos', 'clipping_minutes'] as const)
+      .filter((type) => (credits[type] || 0) > 0)
+      .map((type) => ({ type, credits: credits[type] || 0 }));
+
+    if (grants.length) {
+      await this._subscriptionRepository.grantCredits(organizationId, grants);
+    }
+
+    return this.getGrantedCredits(organizationId);
+  }
+
+  async getGrantedCredits(organizationId: string) {
+    const subscription = await this._subscriptionRepository.getSubscription(
+      organizationId
+    );
+
+    if (!subscription) {
+      return {
+        ai_images: 0,
+        ai_videos: 0,
+        clipping_minutes: 0,
+        periodStart: null,
+      };
+    }
+
+    const from = this.currentPeriodStart(subscription.createdAt);
+    const [ai_images, ai_videos, clipping_minutes] = await Promise.all(
+      (['ai_images', 'ai_videos', 'clipping_minutes'] as const).map((type) =>
+        this._subscriptionRepository.getGrantedCreditsFrom(
+          organizationId,
+          from,
+          type
+        )
+      )
+    );
+
+    return {
+      ai_images,
+      ai_videos,
+      clipping_minutes,
+      periodStart: from.toDate(),
+    };
+  }
+
+  private async creditsLimit(organization: Organization, checkType: string) {
+    // @ts-ignore
+    const type = organization?.subscription?.subscriptionTier || 'FREE';
+
+    if (type === 'FREE') {
+      return null;
+    }
+
+    // an organization resolved by its API key comes without the subscription dates
+    const createdAt =
+      // @ts-ignore
+      organization.subscription.createdAt ||
+      (await this._subscriptionRepository.getSubscription(organization.id))
+        ?.createdAt;
+
+    return {
+      from: this.currentPeriodStart(createdAt),
+      max:
+        checkType === 'ai_images'
+          ? pricing[type].image_generation_count
+          : checkType === 'clipping_minutes'
+          ? pricing[type].clipping_minutes
+          : pricing[type].generate_videos,
+    };
+  }
+
+  async checkCredits(organization: Organization, checkType = 'ai_images') {
+    const limit = await this.creditsLimit(organization, checkType);
+
+    if (!limit) {
+      return { credits: 0 };
+    }
 
     const totalUse = await this._subscriptionRepository.getCreditsFrom(
       organization.id,
-      checkFromMonth,
+      limit.from,
       checkType
     );
 
     return {
-      credits: imageGenerationCount - totalUse,
+      credits: limit.max - totalUse,
     };
   }
 
-  async addSubscription(orgId: string, userId: string, subscription: any) {
+  async addSubscription(
+    orgId: string,
+    userId: string,
+    subscription: any,
+    provider: string
+  ) {
     await this._subscriptionRepository.setCustomerId(orgId, userId);
     return this.createOrUpdateSubscription(
+      provider,
       false,
       makeId(5),
       userId,

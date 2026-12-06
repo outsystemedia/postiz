@@ -90,6 +90,16 @@ function buildController(overrides?: {
       overrides?.deleteMetaUserData ??
       jest.fn().mockResolvedValue({ deleted: 1 }),
     saveProviderPage: overrides?.saveProviderPage ?? jest.fn(),
+    // upstream v2.26 connect flow: channel migration and plan-limit checks
+    checkPreviousConnections: jest.fn().mockResolvedValue(false),
+    migrateIntegration: jest.fn().mockResolvedValue(undefined),
+    migrateIntegrationOnConnect: jest.fn().mockResolvedValue(undefined),
+    getIntegrationByInternalId: jest.fn().mockResolvedValue(null),
+    saveScopes: jest.fn().mockResolvedValue(undefined),
+  } as any;
+
+  const permissionsService = {
+    check: jest.fn().mockResolvedValue({ can: () => true }),
   } as any;
 
   const refreshIntegrationService = {
@@ -106,7 +116,8 @@ function buildController(overrides?: {
     integrationManager,
     integrationService,
     refreshIntegrationService,
-    organizationService
+    organizationService,
+    permissionsService
   );
 
   return { controller, integrationService, integrationProvider };

@@ -4,9 +4,13 @@ import {
   PostResponse,
   SocialProvider,
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
-import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
+import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id';
+import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import dayjs from 'dayjs';
-import { SocialAbstract } from '@gitroom/nestjs-libraries/integrations/social.abstract';
+import {
+  BadBody,
+  SocialAbstract,
+} from '@gitroom/nestjs-libraries/integrations/social.abstract';
 //@ts-ignore
 import mime from 'mime';
 import TelegramBot from 'node-telegram-bot-api';
@@ -44,10 +48,11 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
   }
 
   async generateAuthUrl() {
-    const state = makeId(17);
+    const state = makeSecureId(17);
+    const word = makeSecureId(10);
     return {
-      url: state,
-      codeVerifier: makeId(10),
+      url: `${word}||${state}`,
+      codeVerifier: word,
       state,
     };
   }
@@ -57,8 +62,14 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     codeVerifier: string;
     refresh?: string;
   }) {
-    const chat = await this.bot.getChat(params.code);
+    const pairKey = `telegramPair:${params.codeVerifier}`;
+    const pairedChatId = await ioRedis.get(pairKey);
+    if (!pairedChatId) {
+      return 'No chat found';
+    }
+    await ioRedis.del(pairKey);
 
+    const chat = await this.bot.getChat(pairedChatId);
 
     if (!chat?.id) {
       return 'No chat found';
@@ -99,6 +110,12 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
 
     // prevents the code from running while chatId is still undefined to avoid the error 'ETELEGRAM: 400 Bad Request: chat_id is empty'. the code would still work eventually but console spam is not pretty
     if (chatId) {
+      await ioRedis.set(
+        `telegramPair:${query.word}`,
+        String(chatId),
+        'EX',
+        3600
+      );
       //get the numberic ID of the bot
       const botId = (await this.bot.getMe()).id;
       // check if the bot is an admin in the chat
@@ -145,6 +162,11 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
       if (mediaStorage === 'local' && mediaUrl.startsWith(frontendURL)) {
         mediaUrl = mediaUrl.replace(frontendURL, '');
       }
+      // node-telegram-bot-api uploads any existing local path it is given, so
+      // everything that isn't a url has to be a file of the upload directory
+      if (mediaUrl.indexOf('http') !== 0) {
+        mediaUrl = this.localMediaPath(mediaUrl, 'telegram-error');
+      }
       //get mime type to pass contentType to telegram api.
       //some photos and videos might not pass telegram api restrictions, so they are sent as documents instead of returning errors
       const mimeType = mime.getType(mediaUrl); // Detect MIME type
@@ -174,13 +196,47 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     message: PostDetails,
     replyToMessageId?: number
   ): Promise<number | null> {
+    try {
+      return await this.sendMessageInternal(
+        accessToken,
+        message,
+        replyToMessageId
+      );
+    } catch (error: any) {
+      // A Telegram 400 is a permanent rejection of this request (caption too
+      // long, media Telegram could not download, ...): retrying it can never
+      // succeed, so surface it to the user instead.
+      const body = error?.response?.body;
+      if (error?.code === 'ETELEGRAM' && body?.error_code === 400) {
+        const description = (body.description || '').replace(
+          'Bad Request: ',
+          ''
+        );
+        throw new BadBody(
+          'telegram-error',
+          JSON.stringify(body),
+          Buffer.from(JSON.stringify(body)),
+          description === 'failed to get HTTP URL content'
+            ? 'Telegram could not download your media file, please check the file and try again'
+            : `Telegram rejected the post: ${description}`
+        );
+      }
+      throw error;
+    }
+  }
+
+  private async sendMessageInternal(
+    accessToken: string,
+    message: PostDetails,
+    replyToMessageId?: number
+  ): Promise<number | null> {
     let messageId: number | null = null;
     const mediaFiles = message.media || [];
-    const text = striptags(message.message || '', ['u', 'strong', 'p'])
+    const text = striptags(message.message || '', ['u', 'strong', 'p', 'br'])
       .replace(/<strong>/g, '<b>')
       .replace(/<\/strong>/g, '</b>')
-      .replace(/<p>(.*?)<\/p>/g, '$1\n');
-
+      .replace(/<p>(.*?)<\/p>/g, '$1\n')
+      .replace(/<br[^>]*>/gi, '\n');
 
     const processedMedia = this.processMedia(mediaFiles);
 

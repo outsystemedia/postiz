@@ -1,11 +1,12 @@
 import {
   AnalyticsData,
   AuthTokenDetails,
+  PendingCheckResponse,
   PostDetails,
   PostResponse,
   SocialProvider,
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
-import { randomBytes } from 'node:crypto';
+import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id';
 import { timer } from '@gitroom/helpers/utils/timer';
 import dayjs from 'dayjs';
 import {
@@ -13,7 +14,7 @@ import {
   SocialAbstract,
   ValidityMedia,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
-import { capitalize } from 'lodash';
+import { capitalize, chunk } from 'lodash';
 import { Plug } from '@gitroom/helpers/decorators/plug.decorator';
 import { Integration } from '@prisma/client';
 import { stripHtmlValidation } from '@gitroom/helpers/utils/strip.html.validation';
@@ -21,7 +22,11 @@ import { hasExtension } from '@gitroom/helpers/utils/has.extension';
 import { ThreadsDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/threads.dto';
 import type { ThreadsReplyControl } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/threads.dto';
 import { decryptMetaProviderToken } from '@gitroom/nestjs-libraries/integrations/social/meta.token';
+import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
 
+@Rules(
+  'If the content of the post (text, pictures or video) was made with AI, ask the user if they want to mark it as AI, and set made_with_ai to true only when they say yes.'
+)
 export class ThreadsProvider extends SocialAbstract implements SocialProvider {
   identifier = 'threads';
   name = 'Threads';
@@ -30,17 +35,23 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     'threads_basic',
     'threads_content_publish',
     'threads_manage_replies',
+    // DesignerPRO: threads_manage_insights is not part of the approved App
+    // Review, requesting it would fail the login for every non-tester.
+    // 'threads_manage_insights',
     // 'threads_profile_discovery',
   ];
-  override maxConcurrentJob = 2; // Threads has moderate rate limits
+  override maxConcurrentJob = 20; // Threads limits are per profile
   refreshCron = true;
-  dto = ThreadsDto;
+  // User insights accept since/until back to April 13, 2024
+  analyticsPreviousPeriod = true;
 
   editor = 'normal' as const;
+  dto = ThreadsDto;
   maxLength() {
     return 500;
   }
 
+  // DesignerPRO addition: reject what Threads would refuse before publishing
   override async checkValidity(
     posts: Array<ValidityMedia[]>
   ): Promise<string | true> {
@@ -63,6 +74,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     return true;
   }
 
+  // DesignerPRO addition: fail loudly on a missing OAuth configuration
   private appCredentials() {
     const appId = process.env.THREADS_APP_ID?.trim();
     const appSecret = process.env.THREADS_APP_SECRET?.trim();
@@ -87,7 +99,11 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     return `${publicUrl}/integrations/social/threads`;
   }
 
-  private publicationOptions(settings?: ThreadsDto) {
+  // DesignerPRO addition: reply_control and topic_tag publishing options
+  private publicationOptions(settings?: {
+    reply_control?: string;
+    topic_tag?: string;
+  }): Record<string, string> {
     const topicTag = settings?.topic_tag?.trim().replace(/^#+/, '');
     return {
       ...(settings?.reply_control
@@ -99,10 +115,11 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
 
   override handleErrors(body: string):
     | {
-        type: 'refresh-token' | 'bad-body';
+        type: 'refresh-token' | 'bad-body' | 'retry';
         value: string;
       }
     | undefined {
+    console.log(body);
     if (body.includes('Error validating access token')) {
       return { type: 'refresh-token', value: 'Threads access token expired' };
     }
@@ -118,7 +135,15 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     if (body.includes('4279013')) {
       return {
         type: 'bad-body',
-        value: 'User restricted',
+        value:
+          'User restricted',
+      };
+    }
+    if (body.includes('4279047')) {
+      return {
+        type: 'bad-body',
+        value:
+          'Threads rejected the link in this post as an invalid link attachment, please check the link and try again',
       };
     }
     if (body.includes('The media could not be fetched from this URI')) {
@@ -126,6 +151,13 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         type: 'bad-body',
         value:
           "One of the media URLs is invalid or inaccessible, make sure it's being uploaded to Postiz first",
+      };
+    }
+    if (body.includes('4279009')) {
+      return {
+        type: 'retry',
+        value:
+          'Threads could not find the media container yet, please try again in a few seconds',
       };
     }
     if (body.includes('text must be at most 500 characters')) {
@@ -163,7 +195,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
 
   async generateAuthUrl() {
     const { appId } = this.appCredentials();
-    const state = randomBytes(24).toString('base64url');
+    const state = makeSecureId(32);
     return {
       url:
         'https://www.threads.net/oauth/authorize' +
@@ -172,7 +204,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         `&state=${state}` +
         '&response_type=code' +
         `&scope=${encodeURIComponent(this.scopes.join(','))}`,
-      codeVerifier: randomBytes(32).toString('base64url'),
+      codeVerifier: makeSecureId(43),
       state,
     };
   }
@@ -218,11 +250,12 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     };
   }
 
-  private async checkLoaded(
+  // Single, read-only status check of a media container - no loops and no
+  // timers, so the post workflow can poll it with durable timers.
+  private async checkContainerStatus(
     mediaContainerId: string,
-    accessToken: string,
-    attempt = 0
-  ): Promise<boolean> {
+    accessToken: string
+  ): Promise<'FINISHED' | 'IN_PROGRESS' | 'PUBLISHED'> {
     const { status, error_message } = await (
       await this.fetch(
         `https://graph.threads.net/v1.0/${mediaContainerId}?fields=status,error_message&access_token=${accessToken}`
@@ -234,29 +267,45 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         this.identifier,
         JSON.stringify({ status, error_message }),
         '{}',
-        error_message ||
-          (status === 'EXPIRED'
-            ? 'Threads media container expired before publishing'
-            : 'Threads could not process the media')
+        error_message && error_message !== 'UNKNOWN'
+          ? error_message
+          : 'Threads could not process the media, please check the media format and try again'
       );
     }
 
-    if (status === 'FINISHED') {
-      await timer(2000);
-      return true;
+    if (status === 'FINISHED' || status === 'PUBLISHED') {
+      return status;
     }
 
-    if (attempt >= 29) {
-      throw new BadBody(
-        this.identifier,
-        JSON.stringify({ status }),
-        '{}',
-        'Threads media processing timed out. Try publishing again later.'
+    return 'IN_PROGRESS';
+  }
+
+  private async checkLoaded(
+    mediaContainerId: string,
+    accessToken: string
+  ): Promise<boolean> {
+    // Bounded (the old version recursed forever and could hang the activity
+    // into a timeout): ~5.5 minutes at 2.2s intervals.
+    for (let i = 0; i < 150; i++) {
+      const status = await this.checkContainerStatus(
+        mediaContainerId,
+        accessToken
       );
+
+      if (status === 'FINISHED' || status === 'PUBLISHED') {
+        await timer(2000);
+        return true;
+      }
+
+      await timer(2200);
     }
 
-    await timer(2200);
-    return this.checkLoaded(mediaContainerId, accessToken, attempt + 1);
+    throw new BadBody(
+      this.identifier,
+      '{}',
+      '{}',
+      'Threads took too long to process the media, please try again'
+    );
   }
 
   private async fetchUserInfo(accessToken: string) {
@@ -281,7 +330,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     message: string,
     isCarouselItem = false,
     replyToId?: string,
-    settings?: ThreadsDto
+    madeWithAi = false,
+    options: Record<string, string> = {}
   ): Promise<string> {
     const mediaType = hasExtension(media.path, 'mp4')
       ? 'video_url'
@@ -291,8 +341,12 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       ...(mediaType === 'image_url' ? { image_url: media.path } : {}),
       ...(isCarouselItem ? { is_carousel_item: 'true' } : {}),
       ...(replyToId ? { reply_to_id: replyToId } : {}),
-      ...this.publicationOptions(settings),
+      // is_made_with_ai is rejected on carousel items, it goes on the carousel
+      // container instead
+      ...(madeWithAi && !isCarouselItem ? { is_made_with_ai: 'true' } : {}),
+      ...(isCarouselItem ? {} : options),
       media_type: mediaType === 'video_url' ? 'VIDEO' : 'IMAGE',
+      // DesignerPRO: carousel items carry no text, the carousel has it
       ...(message ? { text: message } : {}),
       access_token: accessToken,
     });
@@ -315,7 +369,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     media: { path: string }[],
     message: string,
     replyToId?: string,
-    settings?: ThreadsDto
+    madeWithAi = false,
+    options: Record<string, string> = {}
   ): Promise<string> {
     // Create each media item
     const mediaIds = [];
@@ -341,7 +396,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       media_type: 'CAROUSEL',
       children: mediaIds.join(','),
       ...(replyToId ? { reply_to_id: replyToId } : {}),
-      ...this.publicationOptions(settings),
+      ...(madeWithAi ? { is_made_with_ai: 'true' } : {}),
+      ...options,
       access_token: accessToken,
     });
 
@@ -363,12 +419,17 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     message: string,
     replyToId?: string,
     quoteId?: string,
-    settings?: ThreadsDto
+    madeWithAi = false,
+    options: Record<string, string> = {}
   ): Promise<string> {
     const form = new FormData();
     form.append('media_type', 'TEXT');
     form.append('text', message);
     form.append('access_token', accessToken);
+
+    if (madeWithAi) {
+      form.append('is_made_with_ai', 'true');
+    }
 
     if (replyToId) {
       form.append('reply_to_id', replyToId);
@@ -378,9 +439,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       form.append('quote_post_id', quoteId);
     }
 
-    for (const [key, value] of Object.entries(
-      this.publicationOptions(settings)
-    )) {
+    for (const [key, value] of Object.entries(options)) {
       form.append(key, value);
     }
 
@@ -397,8 +456,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
   private async publishThread(
     userId: string,
     accessToken: string,
-    creationId: string,
-    integration: Integration
+    creationId: string
   ): Promise<{ threadId: string; permalink: string }> {
     await this.checkLoaded(creationId, accessToken);
 
@@ -411,20 +469,11 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       )
     ).json();
 
-    let permalink = integration.profile
-      ? `https://www.threads.net/@${integration.profile}`
-      : 'https://www.threads.net/';
-    try {
-      const result = await (
-        await this.fetch(
-          `https://graph.threads.net/v1.0/${threadId}?fields=id,permalink&access_token=${accessToken}`
-        )
-      ).json();
-      permalink = result.permalink || permalink;
-    } catch {
-      // Publishing already succeeded. A cosmetic permalink lookup must never
-      // make the job retry and create a duplicate Thread.
-    }
+    const { permalink } = await (
+      await this.fetch(
+        `https://graph.threads.net/v1.0/${threadId}?fields=id,permalink&access_token=${accessToken}`
+      )
+    ).json();
 
     return { threadId, permalink };
   }
@@ -436,6 +485,9 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     replyToId?: string,
     quoteId?: string
   ): Promise<string> {
+    const madeWithAi = this.assetBoolean(postDetails.settings?.made_with_ai);
+    const options = this.publicationOptions(postDetails.settings);
+
     // Handle content creation based on media type
     if (!postDetails.media || postDetails.media.length === 0) {
       // Text-only content
@@ -445,7 +497,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         postDetails.message,
         replyToId,
         quoteId,
-        postDetails.settings
+        madeWithAi,
+        options
       );
     } else if (postDetails.media.length === 1) {
       // Single media content
@@ -456,7 +509,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         postDetails.message,
         false,
         replyToId,
-        postDetails.settings
+        madeWithAi,
+        options
       );
     } else {
       // Carousel content
@@ -466,48 +520,296 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         postDetails.media,
         postDetails.message,
         replyToId,
-        postDetails.settings
+        madeWithAi,
+        options
       );
     }
   }
 
-  async post(
+  // The thread is live, the permalink is only cosmetic: never fail (and risk
+  // re-publishing) a live post over it.
+  private async threadPermalink(
+    threadId: string,
+    accessToken: string,
+    integration: Integration
+  ): Promise<string> {
+    try {
+      const { permalink } = await (
+        await this.fetch(
+          `https://graph.threads.net/v1.0/${threadId}?fields=id,permalink&access_token=${accessToken}`
+        )
+      ).json();
+      return permalink;
+    } catch (err) {
+      return `https://www.threads.net/@${integration.profile}`;
+    }
+  }
+
+  async postPending(
     userId: string,
     accessToken: string,
-    postDetails: PostDetails<ThreadsDto>[],
+    postDetails: PostDetails<{
+      active_thread_finisher: boolean;
+      thread_finisher: string;
+      made_with_ai?: boolean;
+      reply_control?: string;
+      topic_tag?: string;
+    }>[],
     integration: Integration
   ): Promise<PostResponse[]> {
-    accessToken = decryptMetaProviderToken(accessToken);
     if (!postDetails.length) {
       return [];
     }
 
     const [firstPost] = postDetails;
+    const madeWithAi = this.assetBoolean(firstPost.settings?.made_with_ai);
+    const options = this.publicationOptions(firstPost.settings);
 
-    // Create the initial thread
-    const initialContentId = await this.createThreadContent(
-      userId,
-      accessToken,
-      firstPost
-    );
+    // Carousels: only create the child containers here, the carousel container
+    // itself is created by finalizePost once the children are processed.
+    if ((firstPost.media?.length || 0) > 1) {
+      const childIds = [];
+      for (const mediaItem of firstPost.media!) {
+        childIds.push(
+          await this.createSingleMediaContent(
+            userId,
+            accessToken,
+            mediaItem,
+            '',
+            true
+          )
+        );
+      }
 
-    // Publish the thread
-    const { threadId, permalink } = await this.publishThread(
-      userId,
-      accessToken,
-      initialContentId,
-      integration
-    );
+      return [
+        {
+          id: firstPost.id,
+          postId: '',
+          releaseURL: '',
+          status: 'pending',
+          pendingData: {
+            step: 'children',
+            childIds,
+            message: firstPost.message,
+            ...(madeWithAi ? { madeWithAi } : {}),
+            ...(Object.keys(options).length ? { options } : {}),
+          },
+        },
+      ];
+    }
 
-    // Return the main post response
+    // Text / single media: one container, nothing is visible until
+    // threads_publish runs in finalizePost.
+    const containerId =
+      !firstPost.media || firstPost.media.length === 0
+        ? await this.createTextContent(
+            userId,
+            accessToken,
+            firstPost.message,
+            undefined,
+            undefined,
+            madeWithAi,
+            options
+          )
+        : await this.createSingleMediaContent(
+            userId,
+            accessToken,
+            firstPost.media[0],
+            firstPost.message,
+            false,
+            undefined,
+            madeWithAi,
+            options
+          );
+
     return [
       {
         id: firstPost.id,
-        postId: threadId,
-        status: 'success',
-        releaseURL: permalink,
+        postId: '',
+        releaseURL: '',
+        status: 'pending',
+        pendingData: { step: 'container', containerId },
       },
     ];
+  }
+
+  override async checkPostStatus(
+    accessToken: string,
+    pendingData: {
+      step: 'children' | 'container';
+      childIds?: string[];
+      containerId?: string;
+      message?: string;
+      madeWithAi?: boolean;
+      options?: Record<string, string>;
+    },
+    integration: Integration
+  ): Promise<PendingCheckResponse> {
+    // waiting for the carousel children to be processed
+    if (pendingData.step === 'children') {
+      for (const childId of pendingData.childIds || []) {
+        const status = await this.checkContainerStatus(childId, accessToken);
+        if (status === 'IN_PROGRESS') {
+          return { status: 'pending', pendingData };
+        }
+      }
+
+      // all children processed, finalizePost creates the carousel container
+      return { status: 'ready', pendingData };
+    }
+
+    const status = await this.checkContainerStatus(
+      pendingData.containerId!,
+      accessToken
+    );
+
+    if (status === 'IN_PROGRESS') {
+      return { status: 'pending', pendingData };
+    }
+
+    // a previous finalizePost published but died before reporting: the post is
+    // live, never publish again
+    if (status === 'PUBLISHED') {
+      return {
+        status: 'completed',
+        postId: pendingData.containerId!,
+        releaseURL: `https://www.threads.net/@${integration.profile}`,
+      };
+    }
+
+    return { status: 'ready', pendingData };
+  }
+
+  override async finalizePost(
+    accessToken: string,
+    pendingData: {
+      step: 'children' | 'container';
+      childIds?: string[];
+      containerId?: string;
+      message?: string;
+      madeWithAi?: boolean;
+      options?: Record<string, string>;
+    },
+    integration: Integration
+  ): Promise<PendingCheckResponse> {
+    // the carousel children are processed: create the carousel container and
+    // hand back to the workflow to wait for it (an orphan container from a
+    // crashed run is invisible, so re-running this is safe)
+    if (pendingData.step === 'children') {
+      const params = new URLSearchParams({
+        text: pendingData.message || '',
+        media_type: 'CAROUSEL',
+        children: (pendingData.childIds || []).join(','),
+        ...(pendingData.madeWithAi ? { is_made_with_ai: 'true' } : {}),
+        ...(pendingData.options || {}),
+        access_token: accessToken,
+      });
+
+      const { id: containerId } = await (
+        await this.fetch(
+          `https://graph.threads.net/v1.0/${integration.internalId}/threads?${params.toString()}`,
+          {
+            method: 'POST',
+          }
+        )
+      ).json();
+
+      return {
+        status: 'pending',
+        pendingData: { step: 'container', containerId },
+      };
+    }
+
+    const { id: threadId } = await (
+      await this.fetch(
+        `https://graph.threads.net/v1.0/${integration.internalId}/threads_publish?creation_id=${pendingData.containerId}&access_token=${accessToken}`,
+        {
+          method: 'POST',
+        }
+      )
+    ).json();
+
+    return {
+      status: 'completed',
+      postId: threadId,
+      releaseURL: await this.threadPermalink(threadId, accessToken, integration),
+    };
+  }
+
+  // Old blocking behavior, kept for workflow versions before v1.0.6 that don't
+  // know how to resolve a `pending` response.
+  async post(
+    userId: string,
+    accessToken: string,
+    postDetails: PostDetails<{
+      active_thread_finisher: boolean;
+      thread_finisher: string;
+      made_with_ai?: boolean;
+      reply_control?: string;
+      topic_tag?: string;
+    }>[],
+    integration: Integration
+  ): Promise<PostResponse[]> {
+    if (!postDetails.length) {
+      return [];
+    }
+
+    const [firstPost] = postDetails;
+    const [response] = await this.postPending(
+      userId,
+      accessToken,
+      postDetails,
+      integration
+    );
+
+    let pendingData = response.pendingData;
+    const started = Date.now();
+
+    // eslint-disable-next-line no-constant-condition
+    while (true) {
+      // Cap below the 10-minute activity timeout of the old workflows using
+      // this method: failing here (non-retryable) is safe, timing the
+      // activity out is not - a retried activity would publish again.
+      if (Date.now() - started > 8 * 60 * 1000) {
+        throw new BadBody(
+          this.identifier,
+          '{}',
+          '{}',
+          'Threads took too long to process the media, please try again'
+        );
+      }
+
+      const check = await this.checkPostStatus(
+        accessToken,
+        pendingData,
+        integration
+      );
+
+      if (check.status === 'pending') {
+        pendingData = check.pendingData;
+        await timer(2200);
+        continue;
+      }
+
+      const result =
+        check.status === 'ready'
+          ? await this.finalizePost(accessToken, check.pendingData, integration)
+          : check;
+
+      if (result.status === 'completed') {
+        return [
+          {
+            id: firstPost.id,
+            postId: result.postId,
+            status: 'success',
+            releaseURL: result.releaseURL,
+          },
+        ];
+      }
+
+      pendingData = result.pendingData;
+      await timer(2200);
+    }
   }
 
   async comment(
@@ -515,10 +817,15 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     postId: string,
     lastCommentId: string | undefined,
     accessToken: string,
-    postDetails: PostDetails<ThreadsDto>[],
+    postDetails: PostDetails<{
+      active_thread_finisher: boolean;
+      thread_finisher: string;
+      made_with_ai?: boolean;
+      reply_control?: string;
+      topic_tag?: string;
+    }>[],
     integration: Integration
   ): Promise<PostResponse[]> {
-    accessToken = decryptMetaProviderToken(accessToken);
     if (!postDetails.length) {
       return [];
     }
@@ -538,8 +845,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     const { threadId: replyThreadId, permalink } = await this.publishThread(
       userId,
       accessToken,
-      replyContentId,
-      integration
+      replyContentId
     );
 
     return [
@@ -552,17 +858,24 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     ];
   }
 
+  analyticsDays() {
+    return [7, 30];
+  }
+
   async analytics(
     id: string,
     accessToken: string,
-    date: number
+    date: number,
+    offset = 0
   ): Promise<AnalyticsData[]> {
-    accessToken = decryptMetaProviderToken(accessToken);
-    const until = dayjs().endOf('day').unix();
-    const since = dayjs().subtract(date, 'day').unix();
+    // offset moves the window back, its length stays `date` days
+    // an earlier window ends the day before the current one starts
+    const end = dayjs().subtract(offset ? offset + 1 : 0, 'day');
+    const until = end.endOf('day').unix();
+    const since = end.subtract(date, 'day').unix();
 
     const { data, ...all } = await (
-      await this.fetch(
+      await fetch(
         `https://graph.threads.net/v1.0/${id}/threads_insights?metric=views,likes,replies,reposts,quotes&access_token=${accessToken}&period=day&since=${since}&until=${until}`
       )
     ).json();
@@ -571,8 +884,10 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       data?.map((d: any) => ({
         label: capitalize(d.name),
         percentageChange: 5,
+        // views comes per day, the others as one total of the period
+        aggregation: 'sum',
         data: d.total_value
-          ? [{ total: d.total_value.value, date: dayjs().format('YYYY-MM-DD') }]
+          ? [{ total: d.total_value.value, date: end.format('YYYY-MM-DD') }]
           : d.values.map((v: any) => ({
               total: v.value,
               date: dayjs(v.end_time).format('YYYY-MM-DD'),
@@ -610,10 +925,9 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     id: string,
     fields: { likesAmount: string; post: string }
   ) {
-    const accessToken = decryptMetaProviderToken(integration.token);
     const { data } = await (
-      await this.fetch(
-        `https://graph.threads.net/v1.0/${id}/insights?metric=likes&access_token=${accessToken}`
+      await fetch(
+        `https://graph.threads.net/v1.0/${id}/insights?metric=likes&access_token=${integration.token}`
       )
     ).json();
 
@@ -628,7 +942,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       form.append('media_type', 'TEXT');
       form.append('text', stripHtmlValidation('normal', fields.post, true));
       form.append('reply_to_id', id);
-      form.append('access_token', accessToken);
+      form.append('access_token', integration.token);
 
       const { id: replyId } = await (
         await this.fetch('https://graph.threads.net/v1.0/me/threads', {
@@ -639,7 +953,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
 
       await (
         await this.fetch(
-          `https://graph.threads.net/v1.0/${integration.internalId}/threads_publish?creation_id=${replyId}&access_token=${accessToken}`,
+          `https://graph.threads.net/v1.0/${integration.internalId}/threads_publish?creation_id=${replyId}&access_token=${integration.token}`,
           {
             method: 'POST',
           }
@@ -657,13 +971,12 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     postId: string,
     date: number
   ): Promise<AnalyticsData[]> {
-    accessToken = decryptMetaProviderToken(accessToken);
     const today = dayjs().format('YYYY-MM-DD');
 
     try {
       // Fetch thread insights from Threads API
       const { data } = await (
-        await this.fetch(
+        await fetch(
           `https://graph.threads.net/v1.0/${postId}/insights?metric=views,likes,replies,reposts,quotes&access_token=${accessToken}`
         )
       ).json();
@@ -708,8 +1021,11 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       }
 
       return result;
-    } catch (err) {
-      console.error('Error fetching Threads post analytics:', err);
+    } catch (err: any) {
+      console.error(
+        'Error fetching Threads post analytics:',
+        err?.cause?.code || err?.message || err
+      );
       return [];
     }
   }

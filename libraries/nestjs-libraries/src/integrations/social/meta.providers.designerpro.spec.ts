@@ -14,6 +14,7 @@ describe('DesignerPRO Meta provider behavior', () => {
     const required = [
       'pages_manage_posts',
       'pages_manage_engagement',
+      'pages_read_user_content',
       'instagram_content_publish',
       'instagram_manage_comments',
     ];

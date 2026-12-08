@@ -82,6 +82,8 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     'pages_read_engagement',
     'pages_manage_posts',
     'pages_manage_engagement',
+    // Meta App Review requires it alongside pages_manage_engagement
+    'pages_read_user_content',
     'instagram_basic',
     'instagram_content_publish',
     'instagram_manage_comments',

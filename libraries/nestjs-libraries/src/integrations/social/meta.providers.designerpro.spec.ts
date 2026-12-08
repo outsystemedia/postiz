@@ -15,6 +15,7 @@ describe('DesignerPRO Meta provider behavior', () => {
       'pages_manage_posts',
       'pages_manage_engagement',
       'pages_read_user_content',
+      'business_management',
       'instagram_content_publish',
       'instagram_manage_comments',
     ];

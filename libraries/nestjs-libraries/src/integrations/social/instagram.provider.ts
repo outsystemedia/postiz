@@ -33,6 +33,7 @@ import {
 import { Tool } from '@gitroom/nestjs-libraries/integrations/tool.decorator';
 import { DashboardFunction } from '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator';
 import { hasExtension } from '@gitroom/helpers/utils/has.extension';
+import { fetchMetaPages } from '@gitroom/nestjs-libraries/integrations/social/meta.pages';
 
 @Rules(
   [
@@ -62,6 +63,8 @@ export class InstagramProvider
     'pages_manage_engagement',
     // Meta App Review requires it alongside pages_manage_engagement
     'pages_read_user_content',
+    // Pages reached through business portfolios (agencies, Business Suite)
+    'business_management',
     'instagram_content_publish',
     'instagram_manage_comments',
   ];
@@ -469,8 +472,9 @@ export class InstagramProvider
     if (body.indexOf('too little or too many attachments') > -1) {
       return {
         type: 'bad-body' as const,
-        value: 'Instagram carousel should have between 2 and 20 media attachments',
-      }
+        value:
+          'Instagram carousel should have between 2 and 20 media attachments',
+      };
     }
 
     if (body.indexOf('2207027') > -1) {
@@ -484,7 +488,7 @@ export class InstagramProvider
       return {
         type: 'bad-body' as const,
         value:
-          "One of the collaborators could not be tagged, please check the username is correct, the account is public, and that it allows collaborator invites",
+          'One of the collaborators could not be tagged, please check the username is correct, the account is public, and that it allows collaborator invites',
       };
     }
 
@@ -603,28 +607,10 @@ export class InstagramProvider
   async pages(token: string) {
     token = decryptMetaProviderToken(token);
     const [accessToken, userToken] = token.split('___');
-    const seenPageIds = new Set<string>();
-    const allFacebookPages: any[] = [];
-
-    const fetchPaginated = async (startUrl: string) => {
-      let nextUrl: string | undefined = startUrl;
-      while (nextUrl) {
-        const response = await (await fetch(nextUrl)).json();
-        if (response.data) {
-          for (const page of response.data) {
-            if (!seenPageIds.has(page.id)) {
-              seenPageIds.add(page.id);
-              allFacebookPages.push(page);
-            }
-          }
-        }
-        nextUrl = response.paging?.next;
-      }
-    };
-
-    // Fetch pages the user explicitly shared during the OAuth dialog
-    await fetchPaginated(
-      `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/accounts?fields=id,instagram_business_account,username,name,access_token,picture.type(large)&limit=100&access_token=${accessToken}`
+    // Direct Pages and Pages reached through a business portfolio
+    const allFacebookPages = await fetchMetaPages(
+      accessToken,
+      'id,instagram_business_account,username,name,access_token,picture.type(large)'
     );
 
     const onlyConnectedAccounts = await Promise.all(
@@ -760,7 +746,9 @@ export class InstagramProvider
           : { data: [] };
       const mediaId = data?.[0]?.id || '';
       console.log(
-        `Instagram blocked media_publish for container ${containerId}: status ${status}, media ${mediaId || 'none'}`
+        `Instagram blocked media_publish for container ${containerId}: status ${status}, media ${
+          mediaId || 'none'
+        }`
       );
       return mediaId;
     } catch (e) {
@@ -829,9 +817,9 @@ export class InstagramProvider
             ? isStory
               ? `video_url=${m.path}&media_type=STORIES`
               : m?.thumbnail
-              ? `video_url=${m.path}&media_type=REELS&cover_url=${encodeURIComponent(
-                  m.thumbnail
-                )}`
+              ? `video_url=${
+                  m.path
+                }&media_type=REELS&cover_url=${encodeURIComponent(m.thumbnail)}`
               : `video_url=${m.path}&media_type=REELS&thumb_offset=${
                   m?.thumbnailTimestamp || 0
                 }`
@@ -1068,7 +1056,9 @@ export class InstagramProvider
       // re-running this is safe)
       const { id: containerId } = await (
         await this.fetch(
-          `https://${pendingData.type}/${META_GRAPH_API_VERSION}/${igId}/media?caption=${encodeURIComponent(
+          `https://${
+            pendingData.type
+          }/${META_GRAPH_API_VERSION}/${igId}/media?caption=${encodeURIComponent(
             pendingData.message || ''
           )}&media_type=CAROUSEL&children=${encodeURIComponent(
             pendingData.containers.join(',')
@@ -1842,9 +1832,9 @@ export class InstagramProvider
     const [accessToken] = integration.token.split('___');
     const { id } = await (
       await this.fetch(
-        `https://${type}/${META_GRAPH_API_VERSION}/${
-          encodeURIComponent(comment.id)
-        }/replies?message=${encodeURIComponent(
+        `https://${type}/${META_GRAPH_API_VERSION}/${encodeURIComponent(
+          comment.id
+        )}/replies?message=${encodeURIComponent(
           message
         )}&access_token=${accessToken}`,
         {

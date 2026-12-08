@@ -34,6 +34,7 @@ import { automationWebhooksEnabled } from '@gitroom/helpers/utils/automations.en
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
 import { decryptMetaProviderToken } from '@gitroom/nestjs-libraries/integrations/social/meta.token';
 import { DashboardFunction } from '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator';
+import { fetchMetaPages } from '@gitroom/nestjs-libraries/integrations/social/meta.pages';
 
 export const META_GRAPH_API_VERSION = 'v25.0';
 
@@ -84,6 +85,8 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     'pages_manage_engagement',
     // Meta App Review requires it alongside pages_manage_engagement
     'pages_read_user_content',
+    // Pages reached through business portfolios (agencies, Business Suite)
+    'business_management',
     'instagram_basic',
     'instagram_content_publish',
     'instagram_manage_comments',
@@ -466,28 +469,9 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
   @DashboardFunction()
   async pages(accessToken: string) {
     accessToken = decryptMetaProviderToken(accessToken);
-    const seenIds = new Set<string>();
-    const allPages: any[] = [];
-
-    const fetchPaginated = async (startUrl: string) => {
-      let nextUrl: string | undefined = startUrl;
-      while (nextUrl) {
-        const response = await (await fetch(nextUrl)).json();
-        if (response.data) {
-          for (const page of response.data) {
-            if (!seenIds.has(page.id)) {
-              seenIds.add(page.id);
-              allPages.push(page);
-            }
-          }
-        }
-        nextUrl = response.paging?.next;
-      }
-    };
-
-    // Fetch pages the user explicitly shared during the OAuth dialog
-    await fetchPaginated(
-      `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/accounts?fields=id,username,name,access_token,picture.type(large)&limit=100&access_token=${accessToken}`
+    const allPages = await fetchMetaPages(
+      accessToken,
+      'id,username,name,access_token,picture.type(large)'
     );
 
     // Pages listed without an access_token were never granted to the app in
@@ -502,42 +486,31 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     accessToken = decryptMetaProviderToken(accessToken);
     const pageId = data.page;
     const fields = 'id,username,name,access_token,picture.type(large)';
-    let foundWithoutToken = false;
 
-    const searchPaginated = async (startUrl: string) => {
-      let url: string | undefined = startUrl;
-      while (url) {
-        const response = await (await fetch(url)).json();
-        if (response.data) {
-          const page = response.data.find(
-            (p: any) => String(p.id) === String(pageId)
-          );
-          // A page listed through a business the user has no role on comes
-          // back without a page token, keep looking for a listing that has one
-          if (page && !page.access_token) {
-            foundWithoutToken = true;
-          } else if (page) {
-            return {
-              id: page.id,
-              name: page.name,
-              access_token: page.access_token,
-              picture: page.picture?.data?.url || '',
-              username: page.username,
-            };
-          }
-        }
-        url = response.paging?.next;
-      }
-      return null;
-    };
+    const toInformation = (page: any) => ({
+      id: page.id,
+      name: page.name,
+      access_token: page.access_token,
+      picture: page.picture?.data?.url || '',
+      username: page.username,
+    });
 
-    // 1. Check /me/accounts
-    const fromAccounts = await searchPaginated(
-      `https://graph.facebook.com/${META_GRAPH_API_VERSION}/me/accounts?fields=${fields}&limit=100&access_token=${accessToken}`
+    // Direct Pages and Pages reached through a business portfolio
+    const listed = (await fetchMetaPages(accessToken, fields)).find(
+      (p: any) => String(p.id) === String(pageId)
     );
-    if (fromAccounts) return fromAccounts;
+    if (listed?.access_token) return toInformation(listed);
 
-    if (foundWithoutToken) {
+    // Last resort: the Page by its id, which also issues its token when the
+    // person manages it through a portfolio the listing could not read
+    const direct: any = await (
+      await fetch(
+        `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${pageId}?fields=${fields}&access_token=${accessToken}`
+      )
+    ).json();
+    if (direct?.id && direct.access_token) return toInformation(direct);
+
+    if (listed || direct?.id) {
       throw new Error(
         'Your Facebook user has no permission to manage this page. Ask a page admin for full content access, then reconnect the channel'
       );

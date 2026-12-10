@@ -1,9 +1,10 @@
 # DesignerPRO modifications to Postiz
 
 This is a fork of [gitroomhq/postiz-app](https://github.com/gitroomhq/postiz-app),
-maintained by DesignerPRO, based on upstream tag **v2.26.1** (rebased from
-v2.21.10 on 2026-12-05) plus upstream commit `88505327` (LinkedIn API
-version 202611). It is licensed
+maintained by DesignerPRO, based on upstream tag **v2.26.2** (rebased from
+v2.21.10 onto v2.26.1 on 2026-12-05, merged with the v2.26.2 security
+release on 2026-12-10; v2.26.2 already contains upstream commit `88505327`,
+LinkedIn API version 202611). It is licensed
 under the same **GNU Affero General Public License v3.0** as upstream — see
 `LICENSE`, unmodified.
 
@@ -72,11 +73,27 @@ All changes below are also individually marked at the top of each file with a
 | `libraries/nestjs-libraries/src/integrations/social/{facebook,instagram,instagram.standalone,threads}.provider.ts` | **Modified.** DesignerPRO Meta behaviour re-applied on top of upstream's rewritten providers (approved scopes, no Business Manager page discovery, token renewal, Threads reply_control/topic_tag through the pending publish flow). | 2026-12-05 |
 | `test/designerpro-jest/*` | **New files.** Jest-only stubs for ESM-only packages (`file-type`, `isomorphic-dompurify`'s jsdom). | 2026-12-05 |
 
+## Merge of v2.26.2 (2026-12-10)
+
+Upstream security release v2.26.2 merged into the fork. Meta scopes, redirect
+URIs and the data-deletion callback are unchanged from the fork's
+`504dd140` (app under Meta App Review).
+
+| File | Change | Date |
+|---|---|---|
+| `apps/backend/src/public-api/routes/v1/public.integrations.controller.ts` | **Modified.** Keeps the fork's `integration:${state}` key and `{ url, state }` response, and also stores upstream's `provider:${state}` so the callback only connects the provider the URL was made for. `POST /integrations/connect` accepts upstream's `allowMultiple`. | 2026-12-10 |
+| `apps/backend/src/api/routes/no.auth.integrations.controller.ts` | **Modified.** `POST /public/provider/:id/connect` takes upstream's multi-page path when `pages` is an array, otherwise keeps the fork's single-page save that publishes `connect-result:${state}`. | 2026-12-10 |
+| `libraries/nestjs-libraries/src/database/prisma/integrations/integration.service.ts` | **Modified.** Keeps the fork's Page check (id and access token) and Facebook/Instagram pairing in `saveProviderPage`; adds upstream's `saveProviderPages`. | 2026-12-10 |
+| `libraries/nestjs-libraries/src/integrations/social/{facebook,instagram}.provider.ts` | **Modified.** Upstream's `multiAdd = true` is left out: Facebook and Instagram keep the single-Page flow (with automatic Page/Instagram pairing) submitted to Meta App Review. LinkedIn Page and Google My Business get upstream's multi-add. | 2026-12-10 |
+| `libraries/nestjs-libraries/src/chat/tools/integration.connect.tool.ts` | **Modified.** The `allowMultiple` description no longer lists Facebook and Instagram. | 2026-12-10 |
+| `apps/frontend/src/components/new-launch/providers/continue-provider/{with-continue-provider,facebook/facebook.continue,instagram/instagram.continue}.tsx` | **Modified.** Keeps the fork's Meta guidance messages and links next to upstream's multi-select titles and channel quota. | 2026-12-10 |
+
 ## What is unchanged
 
 Everything else in this repository is unmodified upstream Postiz source at
-tag `v2.21.10`. In particular: no changes to the OAuth connection flow, to
-Temporal workflow/activity code, or to the Prisma schema.
+tag `v2.26.2`. In particular: no changes to Temporal workflow/activity code or
+to the Prisma schema. The fork's OAuth/connect changes are limited to the rows
+listed above (Meta scopes and Page selection, connect-state for the Public API).
 
 ## Getting the source
 

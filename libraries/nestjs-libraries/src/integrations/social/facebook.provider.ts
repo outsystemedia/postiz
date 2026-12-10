@@ -71,6 +71,10 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
   identifier = 'facebook';
   name = 'Facebook Page';
   isBetweenSteps = true;
+  // DesignerPRO: upstream v2.26.2 turns on multiAdd (pick several Pages in one
+  // login). The fork keeps the single-Page flow that pairs the Facebook Page
+  // with its Instagram account and reports connect-result to DesignerPRO, the
+  // flow submitted to Meta App Review. Revisit after the review.
   pageRequiredToPost = true;
   noRefreshBeforeCall = true;
   // Page insights keep two years and allow 90 days per since/until request

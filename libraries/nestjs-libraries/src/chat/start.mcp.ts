@@ -89,6 +89,8 @@ export const startMcp = async (app: INestApplication) => {
     'clippingTool',
     'clippingStatusTool',
     'clippingWidgetTicketTool',
+    // fed by openai/fileParams, which only ChatGPT fills
+    'uploadFileTool',
   ];
   const withoutClaudeHidden = <T extends Record<string, unknown>>(source: T) =>
     Object.fromEntries(

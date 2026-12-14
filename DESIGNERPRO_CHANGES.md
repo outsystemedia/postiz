@@ -1,9 +1,9 @@
 # DesignerPRO modifications to Postiz
 
 This is a fork of [gitroomhq/postiz-app](https://github.com/gitroomhq/postiz-app),
-maintained by DesignerPRO, based on upstream tag **v2.26.2** (rebased from
+maintained by DesignerPRO, based on upstream tag **v2.26.4** (rebased from
 v2.21.10 onto v2.26.1 on 2026-12-05, merged with the v2.26.2 security
-release on 2026-12-10; v2.26.2 already contains upstream commit `88505327`,
+release on 2026-12-10 and with v2.26.4 on 2026-12-14; since v2.26.2 it contains upstream commit `88505327`,
 LinkedIn API version 202611). It is licensed
 under the same **GNU Affero General Public License v3.0** as upstream — see
 `LICENSE`, unmodified.
@@ -88,10 +88,25 @@ URIs and the data-deletion callback are unchanged from the fork's
 | `libraries/nestjs-libraries/src/chat/tools/integration.connect.tool.ts` | **Modified.** The `allowMultiple` description no longer lists Facebook and Instagram. | 2026-12-10 |
 | `apps/frontend/src/components/new-launch/providers/continue-provider/{with-continue-provider,facebook/facebook.continue,instagram/instagram.continue}.tsx` | **Modified.** Keeps the fork's Meta guidance messages and links next to upstream's multi-select titles and channel quota. | 2026-12-10 |
 
+## Merge of v2.26.4 (2026-12-14)
+
+Upstream v2.26.4 (which includes v2.26.3) merged into the fork without
+conflicts, together with the fork's own commit `910683ca`. Meta scopes,
+redirect URIs, the data-deletion callback, the single-Page flow and the
+Facebook/Instagram pairing are unchanged from `910683ca` (app under Meta App
+Review). The rows below are the fork changes of `910683ca`, kept as they were.
+
+| File | Change | Date |
+|---|---|---|
+| `libraries/nestjs-libraries/src/chat/tools/upload.file.tool.ts` | **New file.** `uploadFileTool`: uploads a file the user attached in a ChatGPT conversation (`_meta["openai/fileParams"]`) through the existing `MediaService.uploadFromUrl`. Available over MCP only. | 2026-12-11 |
+| `libraries/nestjs-libraries/src/chat/tools/tool.list.ts` | **Modified.** Registers `uploadFileTool`. | 2026-12-11 |
+| `libraries/nestjs-libraries/src/chat/start.mcp.ts` | **Modified.** Hides `uploadFileTool` from the Claude endpoints, which never fill `openai/fileParams`. | 2026-12-11 |
+| `libraries/nestjs-libraries/src/chat/tools/{upload.from.url,upload.widget}.tool.ts` | **Modified.** Shares the upload error helper of `uploadFromUrlTool` and points the widget text at the new tool. | 2026-12-11 |
+
 ## What is unchanged
 
 Everything else in this repository is unmodified upstream Postiz source at
-tag `v2.26.2`. In particular: no changes to Temporal workflow/activity code or
+tag `v2.26.4`. In particular: no changes to Temporal workflow/activity code or
 to the Prisma schema. The fork's OAuth/connect changes are limited to the rows
 listed above (Meta scopes and Page selection, connect-state for the Public API).
 

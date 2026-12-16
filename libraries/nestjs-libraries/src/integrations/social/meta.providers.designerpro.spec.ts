@@ -39,6 +39,15 @@ describe('DesignerPRO Meta provider behavior', () => {
     ]);
   });
 
+  it('keeps Facebook and Instagram on the single-Page selection flow', () => {
+    // upstream v2.26.2 sets multiAdd on both; the fork keeps the flow under
+    // Meta App Review (one Page, paired Instagram account, connect-result)
+    expect(new FacebookProvider().multiAdd).toBeFalsy();
+    expect(new InstagramProvider().multiAdd).toBeFalsy();
+    expect(new FacebookProvider().isBetweenSteps).toBe(true);
+    expect(new InstagramProvider().isBetweenSteps).toBe(true);
+  });
+
   it('enforces exactly one attachment for an Instagram Story', async () => {
     const provider = new InstagramProvider();
 

@@ -45,6 +45,8 @@ export const FacebookContinue = withContinueProvider<FacebookItem, string>({
       href: 'https://business.facebook.com/latest/settings/pages',
     },
   ],
+  titleMultipleKey: 'select_pages',
+  titleMultipleDefault: 'Select Page(s):',
   emptyStateMessages: [
     {
       key: 'designerpro_no_eligible_facebook_pages',
@@ -68,6 +70,7 @@ export const FacebookContinue = withContinueProvider<FacebookItem, string>({
           },
         }
       : undefined,
+  multiple: true,
   getItemId: (item) => item.id,
   getSelectionValue: (item) => item.id,
   transformSaveData: (selection) => ({ page: selection }),

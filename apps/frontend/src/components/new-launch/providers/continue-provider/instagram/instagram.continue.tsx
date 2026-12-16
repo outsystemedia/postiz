@@ -54,6 +54,8 @@ export const InstagramContinue = withContinueProvider<
       href: 'https://business.facebook.com/latest/settings/instagram_accounts',
     },
   ],
+  titleMultipleKey: 'select_instagram_accounts',
+  titleMultipleDefault: 'Select Instagram Account(s):',
   emptyStateMessages: [
     {
       key: 'designerpro_no_eligible_instagram_accounts',
@@ -77,6 +79,7 @@ export const InstagramContinue = withContinueProvider<
           },
         }
       : undefined,
+  multiple: true,
   getItemId: (item) => item.id,
   getSelectionValue: (item) => ({ id: item.id, pageId: item.pageId }),
   transformSaveData: (selection) => selection,

@@ -207,7 +207,7 @@ export interface SocialProvider
   // that cannot be repeated.
   refreshRepeat?: boolean;
   convertToJPEG?: boolean;
-  stripLinks?: () => boolean;
+  stripLinks?: (settings?: any) => boolean;
   refreshCron?: boolean;
   // The token is never refreshed before an analytics / missing call: it
   // cannot be refreshed and does not expire on its stored expiration date,
@@ -254,6 +254,8 @@ export interface SocialProvider
   toolTip?: string;
   oneTimeToken?: boolean;
   isBetweenSteps: boolean;
+  // several pages of one login can be picked at once, each saved as a channel
+  multiAdd?: boolean;
   pageRequiredToPost?: boolean;
   isPageId?: (internalId: string) => boolean;
   scopes: string[];

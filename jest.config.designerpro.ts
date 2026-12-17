@@ -26,6 +26,7 @@ const config: Config = {
     '<rootDir>/libraries/helpers/src/utils/sanitize.post.content.designerpro.spec.ts',
     '<rootDir>/libraries/helpers/src/utils/strip.html.validation.designerpro.spec.ts',
     '<rootDir>/libraries/helpers/src/utils/valid.url.path.designerpro.spec.ts',
+    '<rootDir>/test/designerpro-jest/customer.brand.designerpro.spec.ts',
   ],
   moduleNameMapper: {
     // ESM-only packages that Jest's CommonJS runtime cannot load

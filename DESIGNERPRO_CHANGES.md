@@ -103,6 +103,24 @@ Review). The rows below are the fork changes of `910683ca`, kept as they were.
 | `libraries/nestjs-libraries/src/chat/start.mcp.ts` | **Modified.** Hides `uploadFileTool` from the Claude endpoints, which never fill `openai/fileParams`. | 2026-12-11 |
 | `libraries/nestjs-libraries/src/chat/tools/{upload.from.url,upload.widget}.tool.ts` | **Modified.** Shares the upload error helper of `uploadFromUrlTool` and points the widget text at the new tool. | 2026-12-11 |
 
+## Customer-facing texts of the connect window (2026-12-17)
+
+DesignerPRO customers see this service only in the window that connects a
+channel. Its texts and icon now say DesignerPRO. The license, the copyright
+notices, the `/source` route and the rest of the upstream interface are
+unchanged.
+
+| File | Change | Date |
+|---|---|---|
+| `apps/frontend/src/components/new-launch/providers/continue-provider/{with-continue-provider,facebook/facebook.continue,instagram/instagram.continue}.tsx` | **Modified.** Default texts say DesignerPRO. Translation keys are kept. | 2026-12-17 |
+| `libraries/react-shared-libraries/src/translation/locales/*/translation.json` | **Modified.** Values of `back_to_postiz`, `not_selectable_page_not_granted_to_postiz` and `you_did_not_grant_postiz_access_to_this_page` in the 15 locales that have them. Keys are kept. | 2026-12-17 |
+| `apps/frontend/src/app/(app)/integrations/social/layout.tsx` | **Modified.** Adds a page title; without one the browser tab shows the URL. | 2026-12-17 |
+| `apps/frontend/public/favicon.ico` | **Replaced** with the DesignerPRO icon. | 2026-12-17 |
+| `apps/backend/src/api/routes/no.auth.integrations.controller.ts` | **Modified.** Wording of the two channel-limit errors. No logic changed. | 2026-12-17 |
+| `libraries/nestjs-libraries/src/integrations/social/{facebook,threads}.provider.ts` | **Modified.** Wording of one publishing error each. No logic, scope or redirect URI changed. | 2026-12-17 |
+| `test/designerpro-jest/customer.brand.designerpro.spec.ts` | **New file.** Fails if the upstream name or icon returns to these screens and errors. | 2026-12-17 |
+| `jest.config.designerpro.ts` | **Modified.** Includes the test above. | 2026-12-17 |
+
 ## What is unchanged
 
 Everything else in this repository is unmodified upstream Postiz source at

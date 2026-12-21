@@ -155,6 +155,8 @@ const escapeAttributes = (html: string) => {
   return out.join('');
 };
 
+const ARTICLE_TAGS = ['img', 'ol', 'em', 'blockquote', 'figure', 'figcaption', 'h4'];
+
 export const stripHtmlValidation = (
   type: 'none' | 'normal' | 'markdown' | 'html',
   val: string,
@@ -206,7 +208,11 @@ export const stripHtmlValidation = (
       'u',
       'a',
       'br',
-      ...(inlineImages ? ['img'] : []),
+      // DesignerPRO addition — article bodies (providers that opt in to inline
+      // images: WordPress, ListMonk, X articles) keep their numbered lists,
+      // quotes, emphasis and captioned figures. Chat-style HTML providers such
+      // as Telegram reject these tags, so they stay out of the default list.
+      ...(inlineImages ? ARTICLE_TAGS : []),
       ]
     )
       .replace(/&gt;/gi, '>')

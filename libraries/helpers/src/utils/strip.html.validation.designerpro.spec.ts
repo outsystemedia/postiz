@@ -32,4 +32,27 @@ describe('stripHtmlValidation — DesignerPRO inline media', () => {
     );
     expect(result).not.toContain('<img');
   });
+
+  it('keeps article structure (lists, quotes, emphasis, captioned figures) for article providers', () => {
+    const html =
+      '<ol><li>First</li><li>Second</li></ol><blockquote>A real quote</blockquote><p><em>Note</em></p>' +
+      '<figure class="post-image"><img src="https://postiz.example/uploads/a.jpg" alt="A street"><figcaption>Photo: <a href="https://commons.wikimedia.org/x">Wikimedia</a></figcaption></figure>';
+    const result = stripHtmlValidation('html', html, false, false, false, undefined, true);
+
+    expect(result).toContain('<ol><li>First</li><li>Second</li></ol>');
+    expect(result).toContain('<blockquote>A real quote</blockquote>');
+    expect(result).toContain('<em>Note</em>');
+    expect(result).toContain(
+      '<figure class="post-image"><img src="https://postiz.example/uploads/a.jpg" alt="A street"><figcaption>Photo: <a href="https://commons.wikimedia.org/x">Wikimedia</a></figcaption></figure>'
+    );
+  });
+
+  it('still drops article-only tags for HTML providers without inline images (Telegram)', () => {
+    const result = stripHtmlValidation(
+      'html',
+      '<ol><li>One</li></ol><blockquote>Quote</blockquote><figure><figcaption>Cap</figcaption></figure>'
+    );
+    expect(result).not.toMatch(/<(ol|blockquote|figure|figcaption)\b/);
+    expect(result).toContain('<li>One</li>');
+  });
 });

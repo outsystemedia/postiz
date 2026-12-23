@@ -36,6 +36,11 @@ import { PermissionsService } from '@gitroom/backend/services/auth/permissions/p
 import { randomUUID } from 'crypto';
 import { verifyMetaDeletionSignedRequest } from './meta.data.deletion';
 
+// DesignerPRO addition — not upstream Postiz code. The Meta channels keep the
+// connect flow submitted to Meta App Review, without upstream's v2.31.0
+// confirmation step. Remove once the review is approved.
+const CONNECT_CONFIRM_EXEMPT = ['facebook', 'instagram', 'instagram-standalone', 'threads'];
+
 @ApiTags('Integrations')
 @Controller('/integrations')
 export class NoAuthIntegrationsController {
@@ -216,6 +221,7 @@ export class NoAuthIntegrationsController {
     if (
       !process.env.NOT_SECURED &&
       !body.confirmed &&
+      !CONNECT_CONFIRM_EXEMPT.includes(integration) &&
       (!browser || browser !== req.cookies?.connect)
     ) {
       throw new HttpException(

@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { HttpException, Injectable } from '@nestjs/common';
 import { Provider, User } from '@prisma/client';
 import { CreateOrgUserDto } from '@gitroom/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { LoginUserDto } from '@gitroom/nestjs-libraries/dtos/auth/login.user.dto';
@@ -15,6 +15,9 @@ import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id';
 import { TrackService } from '@gitroom/nestjs-libraries/track/track.service';
 import { TrackEnum } from '@gitroom/nestjs-libraries/user/track.enum';
+import { isDisposableEmailDomain } from 'disposable-email-domains-js';
+import { isFakeDomain } from 'fakefilter';
+import { PaymentService } from '@gitroom/nestjs-libraries/services/payment/payment.service';
 
 @Injectable()
 export class AuthService {
@@ -24,8 +27,16 @@ export class AuthService {
     private _emailService: EmailService,
     private _providerManager: AuthProviderManager,
     private _attributionService: AttributionService,
-    private _trackService: TrackService
+    private _trackService: TrackService,
+    private _paymentService: PaymentService
   ) {}
+
+  // both packages ship their list and match subdomains of a listed domain
+  private isDisposableEmail(email: string) {
+    const domain = email.split('@').pop();
+    return isDisposableEmailDomain(domain) || !!isFakeDomain(domain);
+  }
+
   async canRegister(provider: string) {
     if (
       process.env.DISABLE_REGISTRATION !== 'true' ||
@@ -51,6 +62,12 @@ export class AuthService {
       }
       if (body instanceof CreateOrgUserDto) {
         body.email = body.email.toLowerCase();
+        if (
+          process.env.DISALLOW_DISPOSABLE_EMAILS === 'true' &&
+          this.isDisposableEmail(body.email)
+        ) {
+          throw new Error('This email domain is not allowed');
+        }
       }
       const user = await this._userService.getUserByEmail(body.email);
       if (body instanceof CreateOrgUserDto) {
@@ -183,7 +200,7 @@ export class AuthService {
     );
     const providerUser = await providerInstance.getUser(providerToken);
 
-    if (!providerUser) {
+    if (!providerUser || !providerUser.id) {
       throw new Error('Invalid provider token');
     }
 
@@ -193,6 +210,13 @@ export class AuthService {
     );
     if (user) {
       return user;
+    }
+
+    if (
+      process.env.DISALLOW_DISPOSABLE_EMAILS === 'true' &&
+      this.isDisposableEmail((providerUser.email || '').toLowerCase())
+    ) {
+      throw new Error('This email domain is not allowed');
     }
 
     if (!(await this.canRegister(provider))) {
@@ -323,6 +347,115 @@ export class AuthService {
     );
   }
 
+  async sendDeletionLink(user: User) {
+    const expires = dayjs().add(24, 'hours');
+    const token = AuthChecker.signJWT(
+      {
+        id: user.id,
+        type: 'delete-account',
+        expires: expires.toISOString(),
+      },
+      { expiresIn: '24h' }
+    );
+
+    const format = (timeZone: string) =>
+      new Intl.DateTimeFormat('en-US', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZone,
+        timeZoneName: 'short',
+      }).format(expires.toDate());
+
+    let validUntil: string;
+    try {
+      validUntil = format(user.timezoneName || 'UTC');
+    } catch {
+      // an unknown stored time zone name
+      validUntil = format('UTC');
+    }
+
+    await this._emailService.sendEmailSync(
+      user.email,
+      'Confirm your account deletion',
+      `You have asked us to delete your account (${user.email}).<br />To confirm, open <a href="${process.env.FRONTEND_URL}/delete-account/${token}">this link</a>, then click Delete Account.<br />This deletion link is valid until ${validUntil}. If it has expired, you can delete your account yourself from Settings in the app, or contact support for a new deletion link.<br />If you did not ask for this, you can ignore this email.`
+    );
+  }
+
+  // Opened without signing in: the link itself is the proof, like a reset link
+  async getDeletionLink(token: string) {
+    let payload: { id?: string; type?: string; expires?: string };
+    try {
+      // still answered after the link expired
+      payload = AuthChecker.verifyJWT(token, {
+        ignoreExpiration: true,
+      }) as typeof payload;
+    } catch {
+      return { deleted: false, valid: false };
+    }
+
+    if (payload?.type !== 'delete-account' || typeof payload.id !== 'string') {
+      return { deleted: false, valid: false };
+    }
+
+    if (await this._userService.isAccountDeleted(payload.id)) {
+      return { deleted: true, valid: false };
+    }
+
+    const user = await this._userService.getUserById(payload.id);
+    if (
+      !user ||
+      !payload.expires ||
+      dayjs(payload.expires).isBefore(dayjs())
+    ) {
+      return { deleted: false, valid: false };
+    }
+
+    return {
+      deleted: false,
+      valid: true,
+      expires: payload.expires,
+      email: user.email,
+      providerName: user.providerName,
+      ...(await this._userService.getDeleteAccountInfo(user.id)),
+    };
+  }
+
+  async deleteAccountFromLink(token: string) {
+    const link = await this.getDeletionLink(token);
+    if (!link.valid) {
+      throw new HttpException(
+        'This deletion link has expired. You can delete your account yourself from Settings in the app, or contact support for a new deletion link.',
+        400
+      );
+    }
+
+    const { id } = AuthChecker.verifyJWT(token) as { id: string };
+    await this.cancelBillingAndDeleteAccount(id);
+  }
+
+  async cancelBillingAndDeleteAccount(userId: string) {
+    // Cancel billing before scrubbing the account — once the account is
+    // deleted there is no way to retry a failed cancellation
+    const ownedOrgs = await this._userService.getOrgsToDeleteForAccount(userId);
+
+    for (const org of ownedOrgs) {
+      try {
+        await this._paymentService.cancelAllSubscriptions(org.id);
+      } catch (err) {
+        console.log(err);
+        throw new HttpException(
+          'Could not cancel your subscription, please try again or contact support',
+          400
+        );
+      }
+    }
+
+    await this._userService.deleteAccount(userId);
+  }
+
   async forgotReturn(body: ForgotReturnPasswordDto) {
     let user: { id: string; type: string; expires: string };
     try {
@@ -354,14 +487,23 @@ export class AuthService {
   }
 
   async activate(code: string, tracking: string) {
-    const user = AuthChecker.verifyJWT(code) as {
-      id: string;
-      activated: boolean;
-      email: string;
-    };
-    if (user.id && !user.activated) {
+    let user: { id: string; activated: boolean; email: string };
+    try {
+      user = AuthChecker.verifyJWT(code) as typeof user;
+    } catch {
+      // a missing, expired or forged code: "cannot activate", not a 500
+      return false;
+    }
+
+    if (
+      user &&
+      typeof user === 'object' &&
+      typeof user.id === 'string' &&
+      typeof user.email === 'string' &&
+      !user.activated
+    ) {
       const getUserAgain = await this._userService.getUserByEmail(user.email);
-      if (getUserAgain.activated) {
+      if (!getUserAgain || getUserAgain.activated) {
         return false;
       }
       await this._userService.activateUser(user.id);
@@ -409,21 +551,23 @@ export class AuthService {
     stateCookie?: string,
     addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string }
   ) {
-    // the mobile app passes redirect_uri and keeps no cookies, the web flow
-    // never passes it, so the state nonce is only enforced for the web flow
+    // the mobile app keeps no cookies and passes the backend's mobile callback
+    // as redirect_uri, the web flow never passes one, so the state nonce is
+    // enforced for everything but that callback
     if (
       !process.env.NOT_SECURED &&
-      !redirectUri &&
+      !redirectUri?.endsWith('/auth/oauth-mobile-callback') &&
       (!state || state !== stateCookie)
     ) {
-      throw new Error('Invalid state');
+      // the callback opened in another browser, or too late
+      throw new HttpException('Sign-in expired, please sign in again', 400);
     }
 
     const providerInstance = this._providerManager.getProvider(provider);
     const token = await providerInstance.getToken(code, redirectUri);
-    const user = await providerInstance.getUser(token);
-    if (!user) {
-      throw new Error('Invalid user');
+    const user = !!token && (await providerInstance.getUser(token));
+    if (!user || !user.id) {
+      throw new HttpException('Sign-in expired, please sign in again', 400);
     }
     const checkExists = await this._userService.getUserByProvider(
       user.id,

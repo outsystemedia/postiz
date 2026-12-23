@@ -144,6 +144,9 @@ describe('NoAuthIntegrationsController — DesignerPRO connect-result stash', ()
       state: STATE,
       code: 'auth-code',
       timezone: '0',
+      // a Public API connection always comes back to a browser without the
+      // connect cookie, so the page resends it once the customer confirms
+      confirmed: true,
     } as any);
 
     const raw = await ioRedis.get(`connect-result:${STATE}`);
@@ -161,6 +164,25 @@ describe('NoAuthIntegrationsController — DesignerPRO connect-result stash', ()
     });
   });
 
+  it('asks a Public API connection to confirm before connecting or stashing anything', async () => {
+    const { controller, integrationService } = buildController();
+
+    await expect(
+      controller.connectSocialMedia(
+        'x',
+        { state: STATE, code: 'auth-code', timezone: '0' } as any,
+        { cookies: {} } as any
+      )
+    ).rejects.toMatchObject({ status: 428 });
+
+    expect(integrationService.createOrUpdateIntegration).not.toHaveBeenCalled();
+    await expect(
+      ioRedis.get(`connect-result:${STATE}`)
+    ).resolves.toBeUndefined();
+    // the state is not used up: the confirmed retry still connects
+    await expect(ioRedis.get(`login:${STATE}`)).resolves.toBe('code-verifier');
+  });
+
   it('never leaks the token/refreshToken it strips from the response into the stashed result', async () => {
     const { controller } = buildController();
 
@@ -168,6 +190,9 @@ describe('NoAuthIntegrationsController — DesignerPRO connect-result stash', ()
       state: STATE,
       code: 'auth-code',
       timezone: '0',
+      // a Public API connection always comes back to a browser without the
+      // connect cookie, so the page resends it once the customer confirms
+      confirmed: true,
     } as any);
 
     const raw = await ioRedis.get(`connect-result:${STATE}`);
@@ -206,6 +231,9 @@ describe('NoAuthIntegrationsController — DesignerPRO connect-result stash', ()
       state: STATE,
       code: 'auth-code',
       timezone: '0',
+      // a Public API connection always comes back to a browser without the
+      // connect cookie, so the page resends it once the customer confirms
+      confirmed: true,
     } as any);
     await expect(
       ioRedis.get(`connect-result:${STATE}`)

@@ -1,4 +1,4 @@
-import { sign, SignOptions, verify } from 'jsonwebtoken';
+import { sign, SignOptions, verify, VerifyOptions } from 'jsonwebtoken';
 import { hashSync, compareSync } from 'bcrypt';
 import crypto from 'crypto';
 // @ts-ignore
@@ -58,8 +58,8 @@ export class AuthService {
   static signJWT(value: object, options?: SignOptions) {
     return sign(value, process.env.JWT_SECRET!, options);
   }
-  static verifyJWT(token: string) {
-    return verify(token, process.env.JWT_SECRET!);
+  static verifyJWT(token: string, options?: VerifyOptions) {
+    return verify(token, process.env.JWT_SECRET!, options);
   }
   // A token signed before the date (a user's sessionsValidAfter) is no
   // longer accepted. iat is in seconds

@@ -1,9 +1,9 @@
 # DesignerPRO modifications to Postiz
 
 This is a fork of [gitroomhq/postiz-app](https://github.com/gitroomhq/postiz-app),
-maintained by DesignerPRO, based on upstream tag **v2.26.4** (rebased from
+maintained by DesignerPRO, based on upstream tag **v2.31.0** (rebased from
 v2.21.10 onto v2.26.1 on 2026-12-05, merged with the v2.26.2 security
-release on 2026-12-10 and with v2.26.4 on 2026-12-14; since v2.26.2 it contains upstream commit `88505327`,
+release on 2026-12-10, with v2.26.4 on 2026-12-14 and with v2.31.0 on 2026-12-23; since v2.26.2 it contains upstream commit `88505327`,
 LinkedIn API version 202611). It is licensed
 under the same **GNU Affero General Public License v3.0** as upstream — see
 `LICENSE`, unmodified.
@@ -149,3 +149,21 @@ URLs.
 
 Hashnode's May 2026 removal of free API access prevents the original "no paid
 API" requirement for that channel. Its current PAT flow reports the limitation.
+
+## Merge of v2.31.0 (2026-12-23)
+
+Upstream v2.31.0 (with v2.27.0 to v2.30.1) merged into the fork. Meta scopes,
+redirect URIs, the data-deletion callback, the single-Page flow and the
+Facebook/Instagram pairing are unchanged (app under Meta App Review). X keeps
+OAuth 1.0a: upstream's OAuth 2.0 sign-in only runs with `X_OAUTH_VERSION=2`.
+`GET /public/v1/posts` still returns every post in `posts` when no `page` is
+sent; it now also returns `total` and `hasMore`.
+
+| File | Change | Date |
+|---|---|---|
+| `Dockerfile.dev` | **Modified.** The fork's build and runtime stages both move to upstream's Node 22.24.0 (security release of 2026-12-09). | 2026-12-23 |
+| `libraries/nestjs-libraries/src/chat/tools/integration.connect.tool.ts` | **Modified.** Keeps the fork's `allowMultiple` description without Facebook and Instagram; takes upstream's text on the failed-connect redirect. | 2026-12-23 |
+| `apps/frontend/src/components/launches/continue.integration.tsx` | **Modified.** Default texts of upstream's new connect confirmation (shown when the browser that comes back from the platform did not start the connection, which is every connection started through the Public API) say DesignerPRO and no longer name the workspace. The check itself is unchanged. | 2026-12-23 |
+| `apps/backend/src/api/routes/no.auth.integrations.controller.ts` | **Modified.** Facebook, Instagram, Instagram (direct login) and Threads skip upstream's new connect confirmation, so their connect flow stays as submitted to Meta App Review. Every other channel asks for it. To remove once the review is approved. | 2026-12-23 |
+| `apps/backend/src/api/routes/no.auth.integrations.controller.designerpro.spec.ts` | **Modified.** The connect-result cases send `confirmed: true`; new cases cover the confirmation and the Meta exemption. | 2026-12-23 |
+| `libraries/react-shared-libraries/src/translation/locales/*/translation.json` | **Modified.** Values of `connect_confirm_title` and `connect_confirm_workspace` in the 15 locales that have them, as above. Keys are kept. | 2026-12-23 |

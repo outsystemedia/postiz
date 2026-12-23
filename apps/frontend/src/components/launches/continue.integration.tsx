@@ -489,7 +489,7 @@ export const ContinueIntegration: FC<{
             <h1 className="text-[24px] leading-[32px] font-semibold text-center">
               {t(
                 'connect_confirm_title',
-                'Connect your {{platform}} to the Postiz workspace "{{workspace}}"?',
+                'Connect your {{platform}} account to DesignerPRO?',
                 values
               )}
             </h1>
@@ -516,7 +516,7 @@ export const ContinueIntegration: FC<{
               >
                 {t(
                   'connect_confirm_workspace',
-                  'Whoever manages the workspace "{{workspace}}" will be able to schedule and publish posts from your {{platform}} account',
+                  'Whoever started this connection in DesignerPRO will be able to schedule and publish posts from your {{platform}} account',
                   values
                 )}
               </Row>

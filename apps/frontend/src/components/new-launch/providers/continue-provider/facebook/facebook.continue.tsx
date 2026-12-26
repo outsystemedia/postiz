@@ -81,6 +81,9 @@ export const FacebookContinue = withContinueProvider<FacebookItem, string>({
         <img className="w-full" src={item.picture.data.url} alt="profile" />
       </div>
       <div>{item.name}</div>
+      {/* DesignerPRO: the Page ID lets Meta App Review match the Page picked
+          here with the Page the post is published to */}
+      <div className="text-[12px] opacity-70 break-all">ID {item.id}</div>
     </>
   ),
 });

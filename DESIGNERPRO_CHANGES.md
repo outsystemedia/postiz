@@ -167,3 +167,13 @@ sent; it now also returns `total` and `hasMore`.
 | `apps/backend/src/api/routes/no.auth.integrations.controller.ts` | **Modified.** Facebook, Instagram, Instagram (direct login) and Threads skip upstream's new connect confirmation, so their connect flow stays as submitted to Meta App Review. Every other channel asks for it. To remove once the review is approved. | 2026-12-23 |
 | `apps/backend/src/api/routes/no.auth.integrations.controller.designerpro.spec.ts` | **Modified.** The connect-result cases send `confirmed: true`; new cases cover the confirmation and the Meta exemption. | 2026-12-23 |
 | `libraries/react-shared-libraries/src/translation/locales/*/translation.json` | **Modified.** Values of `connect_confirm_title` and `connect_confirm_workspace` in the 15 locales that have them, as above. Keys are kept. | 2026-12-23 |
+
+## Page ID in the Facebook Page picker (2026-12-26)
+
+Meta App Review rejected `pages_manage_posts` because the screencast did not
+link the Page picked in the connect window to the Page the post went to. The
+picker now shows each Page's ID under its name.
+
+| File | Change | Date |
+|---|---|---|
+| `apps/frontend/src/components/new-launch/providers/continue-provider/facebook/facebook.continue.tsx` | **Modified.** Shows the Page ID under the Page name. No selection or save logic changed. | 2026-12-26 |

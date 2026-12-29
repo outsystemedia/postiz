@@ -1,0 +1,336 @@
+/*
+ * DesignerPRO addition — not upstream Postiz code.
+ *
+ * The window that connects a channel, in DesignerPRO's design system (the
+ * light workspace of designerpro.app: white surfaces, 1px hairlines, Inter,
+ * pill buttons, #FF2780 accents).
+ *
+ * Only appearance changes here. Everything is scoped under
+ * `.designerpro-connect`, the wrapper of `layout.tsx`, so no other screen of
+ * the app is affected. The upstream screens are restyled in two ways, without
+ * editing their markup, so upstream merges keep applying cleanly:
+ *
+ *  1. Postiz's own theme variables (`--color-*`) are redefined inside the
+ *     wrapper, which recolours every component that uses the theme (buttons,
+ *     page pickers).
+ *  2. Colours that upstream writes as literal Tailwind classes are matched with
+ *     `[class~="..."]`, one exact class each.
+ *
+ * If upstream renames one of those classes, the rule simply stops matching and
+ * that element falls back to the upstream look: nothing breaks.
+ * `test/designerpro-jest/connect.design.designerpro.spec.ts` fails in that
+ * case, so the merge that renamed it also updates this file.
+ */
+
+.designerpro-connect {
+  --dp-bg: #ffffff;
+  --dp-surface: #f7f7f7;
+  --dp-hover: #efefef;
+  --dp-border: #ebebeb;
+  --dp-border-strong: #dedee3;
+  --dp-rail: rgba(26, 26, 26, 0.13);
+  --dp-dot: rgba(26, 26, 26, 0.07);
+  --dp-ink: #1a1a1a;
+  --dp-ink-2: #3d3d44;
+  --dp-muted: #737373;
+  --dp-faint: #9b9ba3;
+  --dp-primary: #ff2780;
+  --dp-primary-deep: #d6116a;
+  --dp-primary-soft: rgba(255, 39, 128, 0.08);
+  --dp-positive: #1f6f50;
+  --dp-positive-soft: rgba(31, 111, 80, 0.09);
+  --dp-danger: #a74444;
+  --dp-danger-soft: rgba(167, 68, 68, 0.09);
+  --dp-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Postiz theme, inside this window only */
+  --color-primary: var(--dp-primary);
+  --color-third: var(--dp-surface);
+  --color-forth: var(--dp-primary);
+  --color-seventh: var(--dp-primary-soft);
+  --color-input: var(--dp-border);
+  --rt-color-dark: var(--dp-ink);
+  --rt-color-white: #ffffff;
+  --rt-opacity: 1;
+
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  width: 100vw;
+  background: var(--dp-bg);
+  color: var(--dp-ink);
+  font-family: var(--designerpro-font), 'Inter', ui-sans-serif, -apple-system,
+    BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-feature-settings: 'ss01', 'cv11';
+  -webkit-font-smoothing: antialiased;
+}
+
+.designerpro-connect__header {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 56px;
+  flex-shrink: 0;
+  padding-inline: 24px;
+  border-bottom: 1px solid var(--dp-border);
+  background: var(--dp-bg);
+}
+
+.designerpro-connect__logo {
+  display: block;
+  height: 20px;
+  width: auto;
+}
+
+/* Dot matrix fading out from the centre, between two dashed guide rails */
+.designerpro-connect__main {
+  position: relative;
+  display: flex;
+  flex: 1;
+  background-image: radial-gradient(var(--dp-dot) 1px, transparent 1px);
+  background-size: 16px 16px;
+  background-position: center;
+}
+
+.designerpro-connect__main::before,
+.designerpro-connect__main::after {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background-image: linear-gradient(
+    180deg,
+    var(--dp-rail) 0,
+    var(--dp-rail) 50%,
+    transparent 50%,
+    transparent 100%
+  );
+  background-size: 1px 10px;
+}
+
+.designerpro-connect__main::before {
+  left: 16px;
+}
+
+.designerpro-connect__main::after {
+  right: 16px;
+}
+
+@media (max-width: 480px) {
+  .designerpro-connect__main::before,
+  .designerpro-connect__main::after {
+    display: none;
+  }
+}
+
+/* Until the screen renders in the browser (see designerpro.client.only.tsx) */
+.designerpro-connect__pending {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+}
+
+.designerpro-connect__spinner {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 3px solid var(--dp-primary);
+  border-top-color: transparent;
+  animation: designerpro-connect-spin 0.9s linear infinite;
+}
+
+@keyframes designerpro-connect-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Each screen's root writes its text in white for the dark upstream theme */
+.designerpro-connect__main > [class~='text-white'] {
+  color: var(--dp-ink);
+}
+
+/* The purple and pink glows behind every screen */
+.designerpro-connect [class~='blur-[120px]'] {
+  display: none;
+}
+
+/* Cards */
+.designerpro-connect [class~='bg-[#1A1919]'] {
+  background: var(--dp-bg);
+  border: 1px solid var(--dp-border);
+  box-shadow: 0 1px 2px rgba(26, 26, 26, 0.04),
+    0 16px 40px -20px rgba(26, 26, 26, 0.16);
+}
+
+.designerpro-connect [class~='border-[#2A2929]'] {
+  border-color: var(--dp-border);
+  background: var(--dp-surface);
+  color: var(--dp-ink-2);
+}
+
+/* Typography: editorial weight and tight tracking */
+.designerpro-connect__main [class~='font-semibold'] {
+  font-weight: 500;
+  letter-spacing: -0.03em;
+}
+
+.designerpro-connect [class~='text-[28px]'] {
+  font-size: 26px;
+  line-height: 1.15;
+}
+
+.designerpro-connect [class~='text-gray-400'],
+.designerpro-connect [class~='text-gray-500'] {
+  color: var(--dp-muted);
+}
+
+.designerpro-connect [class~='text-[#9C9C9C]'] {
+  color: var(--dp-faint);
+}
+
+/* Icons of the confirmation rows */
+.designerpro-connect [class~='text-[#FC69FF]'] {
+  color: var(--dp-primary);
+}
+
+/* Status icons */
+.designerpro-connect [class~='bg-green-500/20'] {
+  background: var(--dp-positive-soft);
+}
+
+.designerpro-connect [class~='text-green-500'] {
+  color: var(--dp-positive);
+}
+
+.designerpro-connect [class~='bg-red-500/20'] {
+  background: var(--dp-danger-soft);
+}
+
+.designerpro-connect [class~='text-red-500'] {
+  color: var(--dp-danger);
+}
+
+/* Loading spinner: keep its open top, as upstream's border-t-transparent */
+.designerpro-connect [class~='border-[#612BD3]'] {
+  border-color: var(--dp-primary);
+  border-top-color: transparent;
+}
+
+/* Buttons: pills */
+.designerpro-connect [class~='bg-[#612BD3]'],
+.designerpro-connect [class~='bg-forth'],
+.designerpro-connect [class~='bg-third'] {
+  border-radius: 9999px;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  transition: background-color 180ms ease, border-color 180ms ease,
+    transform 180ms var(--dp-ease), box-shadow 200ms ease;
+}
+
+.designerpro-connect [class~='bg-forth'],
+.designerpro-connect [class~='bg-third'] {
+  height: 44px;
+  padding-inline: 22px;
+}
+
+.designerpro-connect [class~='bg-[#612BD3]'],
+.designerpro-connect [class~='bg-forth'] {
+  background: var(--dp-primary);
+  color: #ffffff;
+  box-shadow: 0 8px 20px -12px rgba(255, 39, 128, 0.65);
+}
+
+.designerpro-connect [class~='bg-[#612BD3]']:hover,
+.designerpro-connect [class~='bg-forth']:hover {
+  background: var(--dp-primary-deep);
+}
+
+.designerpro-connect [class~='bg-third'] {
+  border: 1px solid var(--dp-border);
+  color: var(--dp-ink);
+}
+
+.designerpro-connect [class~='bg-third']:hover {
+  background: var(--dp-hover);
+  border-color: var(--dp-border-strong);
+}
+
+.designerpro-connect [class~='bg-[#612BD3]']:active,
+.designerpro-connect [class~='bg-forth']:active,
+.designerpro-connect [class~='bg-third']:active {
+  transform: scale(0.97);
+}
+
+.designerpro-connect :is(a, button):focus-visible {
+  outline: 2px solid var(--dp-primary);
+  outline-offset: 2px;
+}
+
+/* Guidance of the Meta page pickers: a neutral note instead of dark amber */
+.designerpro-connect [class~='bg-[#282313]'] {
+  background: var(--dp-surface);
+  border-color: var(--dp-border);
+  color: var(--dp-ink-2);
+}
+
+.designerpro-connect [class~='bg-[#362f19]'] {
+  display: inline-flex;
+  border-radius: 9999px;
+  border-color: var(--dp-border);
+  background: var(--dp-bg);
+  color: var(--dp-ink);
+  padding: 6px 12px;
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.designerpro-connect [class~='bg-[#362f19]']:hover {
+  background: var(--dp-hover);
+  border-color: var(--dp-border-strong);
+}
+
+/* Page and account choices */
+.designerpro-connect [class~='border-input'] {
+  border-radius: 12px;
+  background: var(--dp-bg);
+  transition: background-color 180ms ease, border-color 180ms ease,
+    box-shadow 180ms ease;
+}
+
+.designerpro-connect [class~='border-input'][class~='border-primary'] {
+  background: var(--dp-primary-soft);
+  box-shadow: 0 0 0 1px var(--dp-primary);
+}
+
+.designerpro-connect [class~='border-input'] img {
+  border-radius: 8px;
+}
+
+/*
+ * Upstream renders the picker's title twice (the single and the multiple
+ * wording, one after the other). Only the second one shows; once upstream
+ * renders a single title this rule no longer matches anything.
+ */
+.designerpro-connect
+  [class~='gap-[20px]']
+  > div:not([class]):has(+ div:not([class])) {
+  display: none;
+}
+
+.designerpro-connect [class~='gap-[20px]'] > div:not([class]) {
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  color: var(--dp-ink);
+}
+
+/* The loading spinner keeps turning: it is the only sign the window is working */
+@media (prefers-reduced-motion: reduce) {
+  .designerpro-connect * {
+    transition: none !important;
+  }
+}

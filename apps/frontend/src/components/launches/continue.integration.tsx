@@ -458,7 +458,12 @@ export const ContinueIntegration: FC<{
             {t('channel_connected', 'Channel Connected!')}
           </div>
           <div className="text-[16px] text-gray-400 max-w-[400px]">
-            {successState.message ||
+            {/* DesignerPRO: upstream's fixed English "Channel Added" and
+                "Channel Updated" give way to the translated description */}
+            {(!['Channel Added', 'Channel Updated'].includes(
+              successState.message
+            ) &&
+              successState.message) ||
               t(
                 'channel_connected_description',
                 `Your ${providerDisplayName} channel has been successfully connected. You can close this window now.`

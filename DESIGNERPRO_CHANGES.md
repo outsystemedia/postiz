@@ -177,3 +177,41 @@ picker now shows each Page's ID under its name.
 | File | Change | Date |
 |---|---|---|
 | `apps/frontend/src/components/new-launch/providers/continue-provider/facebook/facebook.continue.tsx` | **Modified.** Shows the Page ID under the Page name. No selection or save logic changed. | 2026-12-26 |
+
+## Connect window in the DesignerPRO design system (2026-12-29)
+
+The window that connects a channel now looks like designerpro.app (white
+surfaces, hairlines, Inter, pill buttons, the DesignerPRO logo) and shows its
+screens in the DesignerPRO user's language. Only appearance and texts change:
+the requests, the connect logic, scopes and redirect URIs are unchanged.
+
+The upstream screens are restyled by one stylesheet scoped to this window,
+which redefines Postiz's theme variables there and matches upstream's literal
+Tailwind classes one by one, so their markup is untouched and upstream merges
+apply cleanly. If a merge renames a matched class, that element falls back to
+the upstream look and `connect.design.designerpro.spec.ts` fails, naming the
+class.
+
+Language: the window shows its screens in the language of the `i18next`
+cookie, English without one. DesignerPRO opens the window on
+`/designerpro/connect-language?lng=…` first, which stores that cookie and
+posts a "ready" message to the opener, then moves the window on to the
+platform's sign-in itself. The page reads only `lng` and redirects nowhere.
+
+| File | Change | Date |
+|---|---|---|
+| `apps/frontend/src/app/(app)/integrations/social/layout.tsx` | **Modified.** Wraps the connect screens in the scoped class, loads the stylesheet and Inter, shows the DesignerPRO logo, renders the screens only in the browser (see below). | 2026-12-29 |
+| `apps/frontend/src/app/(app)/integrations/social/designerpro.connect.css` | **New file.** The scoped stylesheet. | 2026-12-29 |
+| `apps/frontend/src/app/(app)/integrations/social/designerpro.client.only.tsx` | **New file.** On the server i18next does not read the language cookie, so server-rendered texts come out in English and React re-renders them, logging a hydration error. The connect screens fetch everything from the browser anyway, so they render there only, after a spinner with no text. | 2026-12-29 |
+| `apps/frontend/src/app/designerpro/connect-language/{route,connect.language}.ts` | **New files.** The language page above. | 2026-12-29 |
+| `apps/frontend/public/designerpro/{designerpro-logo.svg,inter-latin-400-700.woff2}` | **New files.** The DesignerPRO logo and the Inter font (SIL Open Font License). | 2026-12-29 |
+| `apps/frontend/src/proxy.ts` | **Modified.** `/designerpro/` (the language page, logo and font) joins `/source` among the paths reachable without signing in. | 2026-12-29 |
+| `apps/frontend/src/components/launches/continue.integration.tsx` | **Modified.** The success screen shows the translated description instead of upstream's fixed English "Channel Added" / "Channel Updated". Other messages are shown as before. | 2026-12-29 |
+| `libraries/react-shared-libraries/src/translation/locales/{pt,es}/translation.json` | **Modified.** 18 keys the connect screens use but upstream had not translated (loading, success, single-channel title, YouTube, Google Business and Tumblr pickers). Added after `configure_your_channels`; no existing value changed. | 2026-12-29 |
+| `test/designerpro-jest/connect.design.designerpro.spec.ts` | **New file.** Fails when a class the stylesheet matches disappears from the screens, when a rule leaks outside the window, when a connect-screen key lacks a pt or es translation, or when the language page stops validating `lng`. | 2026-12-29 |
+| `test/designerpro-jest/customer.brand.designerpro.spec.ts` | **Modified.** Also checks the language page for the upstream name. | 2026-12-29 |
+| `jest.config.designerpro.ts` | **Modified.** Includes the new test. | 2026-12-29 |
+
+Upstream's picker shows its title twice (single and multiple wording); the
+stylesheet hides the first one. Once upstream renders one title, that rule
+matches nothing.

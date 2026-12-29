@@ -64,7 +64,13 @@ export async function proxy(request: NextRequest) {
   // with the service over the network, not only logged-in users. Without
   // this exemption, the broad matcher above redirects every unauthenticated
   // request (including this one) to /auth before it ever reaches the route.
-  if (nextUrl.pathname === '/source') {
+  // /designerpro/ holds the page and the files (logo, font) of the window that
+  // connects a channel, opened by DesignerPRO's customers, who have no account
+  // here.
+  if (
+    nextUrl.pathname === '/source' ||
+    nextUrl.pathname.startsWith('/designerpro/')
+  ) {
     return topResponse;
   }
 

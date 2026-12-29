@@ -17,6 +17,7 @@ const CONNECT_SCREENS = [
   'apps/frontend/src/app/(app)/integrations/social',
   'apps/frontend/src/components/launches/continue.integration.tsx',
   'apps/frontend/src/components/new-launch/providers/continue-provider',
+  'apps/frontend/src/app/designerpro',
 ];
 
 const RELAYED_ERRORS = [
